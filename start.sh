@@ -515,6 +515,9 @@ start_services_prod() {
   # 用显式 export 0 而不是 unset：.env 里若写了 SERVE_FRONTEND=1，unset 环境变量
   # 是盖不住文件值的（pydantic-settings 的优先级是 环境变量 > .env）。
   export SERVE_FRONTEND=0
+  # WORKERS 默认 1；FA-01 后多 worker 不再因「import 期跑迁移」而并发冲突，
+  # 但日志轮转 / 进程内指标与限流 /**AI 批改的在途去重**（_inflight，BE-03）
+  # 仍按进程独立 —— 调大前请读 start_services_single 里同位置的详细说明。
   nohup .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8080 \
     --workers "${WORKERS:-1}" > /tmp/teachhub_backend.log 2>&1 &
   echo "  后端日志: /tmp/teachhub_backend.log"
@@ -565,7 +568,25 @@ start_services_single() {
   info "启动后端 (uvicorn :8080，托管前端产物)..."
   cd "$BACKEND_DIR"
   # SERVE_FRONTEND 让后端下发 dist 并启用 GZip + 长缓存（见 app/main.py）。
-  # workers 默认 1：应用在 import 期执行 alembic 迁移与启动兜底，多 worker 会并发跑迁移。
+  # workers 默认仍为 1，但**已不再是硬约束**（FA-01）：迁移/建日志/启动对账已从
+  # import 期迁到 FastAPI 的 lifespan，且迁移用 <backend>/logs/.migrate.lock 跨进程
+  # 串行化，多 worker 并发跑 alembic 的死锁风险已消除。
+  # 调大 WORKERS 前请自行确认**三点**（不是三个「建议」，是三个会静默出错的点）：
+  #   1) 日志：每个 worker 都会挂一个 TimedRotatingFileHandler 到同一份
+  #      backend/logs/teachhub.log，午夜轮转会在多进程间打架（轮转可能失败但并不丢日志）。
+  #      要么把日志改成集中收集/按进程分文件，要么接受轮转在 workers>1 时退化。
+  #   2) /metrics 与限流是**进程内**状态（见 app/observability.py 顶部说明），
+  #      workers=N 时指标是 N 份、限流额度也被放大 N 倍
+  #      （`routers/auth.py` 的 `Limiter(key_func=_client_key)` 没配 storage_uri）。
+  #   3) AI 批改的「在途去重」也是进程内：`services/ai_analysis.py` 的
+  #      `_inflight: set[int]` + `_inflight_lock`（BE-03）。它的语义是「同一份作业已有
+  #      一次分析在跑时，后来的请求直接 409」，且这道闸门**排在 reserve_quota 之前**
+  #      （被挡下的请求不扣额度）—— 所以单进程下它同时是「防重复消耗」的一道保险。
+  #      workers=N 时，两个并发请求会落到不同进程、各自 _acquire_inflight 都成功 ⇒
+  #      **重复外呼 + 双扣额度**；而 ai_grading_results.submission_id 是 unique，
+  #      结果行只会被后写的那次覆盖成一条 —— **钱花了、账面上看不出来**（最难查的一种）。
+  #      ⚠️ 要与 2) 成对处理：迁 _inflight 到 DB/Redis 的同时，Limiter 也得配 storage_uri，
+  #      否则只是把「重复扣额度」换成了「限流额度放大 N 倍」。
   export SERVE_FRONTEND=1
   nohup .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8080 \
     --workers "${WORKERS:-1}" > /tmp/teachhub_backend.log 2>&1 &

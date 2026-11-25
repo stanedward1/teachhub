@@ -567,9 +567,11 @@ class StudentCommentOut(_ORMOut):
 # ============================================================
 # 读接口响应模型（SMP-50 试点，2026-11-04）
 #
-# 背景（2026-11-04 实测）：163 个 operation 里有 **13 个**声明了 response_model
+# 背景（2026-11-23 实测）：185 个 operation 里有 **13 个**声明了 response_model
 #   = 10 个写接口（回显刚写的那一行）+ 3 个读接口（本节这 3 个试点）
-# 其余 150 个（列表/详情）在 OpenAPI 里响应体为空 —— 渐进推进，不一次性铺开。
+# 其余 172 个（列表/详情）在 OpenAPI 里响应体为空 —— 渐进推进，不一次性铺开。
+# 注：在线测验（11）+ 数据库备份（6）新增的 22 个 operation 均未声明 response_model，
+#     故分子仍是 13、分母从 163 涨到 185。补契约时同步改这两个数字。
 # 复核（改数字前请先跑，别照抄）：
 #   python -c "from app.main import app; s=app.openapi(); print(sum(1 for p in s['paths'].values() for m,o in p.items() if m in ('get','post','put','delete','patch') and (o.get('responses',{}).get('200') or {}).get('content',{}).get('application/json',{}).get('schema')))"
 # 本节先给**前端最依赖的 3 个读接口**补契约：

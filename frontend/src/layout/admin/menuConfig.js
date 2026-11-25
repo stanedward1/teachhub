@@ -25,7 +25,12 @@ export const MENU = [
     key: 'hw',
     label: '上机作业管理',
     icon: 'Document',
-    children: [{ index: '/admin/homework', label: '任务列表' }],
+    children: [
+      { index: '/admin/homework', label: '任务列表' },
+      // 在线测验：结构化组卷 + 自动判分，和「任务列表」（交文件）是两条业务线。
+      // 与「试卷管理」也不重叠 —— 那张表只是 doc/pdf 文件归档。
+      { index: '/admin/quizzes', label: '在线测验' },
+    ],
   },
   {
     key: 'workbench',
@@ -84,6 +89,10 @@ export const MENU = [
       // `head_teacher` 而不是 `admin` —— 否则班主任的这项能力会被前端菜单/守卫
       // 一并封掉（此前就是这种「后端给、前端不给」的半开状态）。
       { index: '/admin/audit-logs', label: '审计日志', need: 'head_teacher' },
+      // 学年升班：一次操作改全校班级的年级/毕业状态，属系统级操作，对齐「学校管理员及以上」
+      { index: '/admin/promotion', label: '学年升班', need: 'admin' },
+      // 数据库备份：导出的是**整库快照**（含所有学校数据），只给平台超管
+      { index: '/admin/backups', label: '数据库备份', need: 'platform' },
       { index: '/admin/settings', label: '系统设置', need: 'admin' },
     ],
   },
@@ -100,6 +109,7 @@ export const MENU = [
 export const PAGE_TITLES = {
   '/admin/dashboard': '数据看板',
   '/admin/homework': '作业任务',
+  '/admin/quizzes': '在线测验',
   '/admin/students': '学生管理',
   '/admin/classrooms': '班级管理',
   '/admin/scores': '成绩管理',
@@ -122,6 +132,8 @@ export const PAGE_TITLES = {
   '/admin/schools': '学校管理',
   '/admin/settings': '系统设置',
   '/admin/platform-settings': '平台设置',
+  '/admin/promotion': '学年升班',
+  '/admin/backups': '数据库备份',
 }
 
 /**
@@ -230,6 +242,9 @@ export function routeDenied(
  */
 export function resolveActiveMenu(path) {
   if (path.includes('/submissions')) return '/admin/homework'
+  // 测验的三个子页（组卷 / 判分）在菜单里只有一个入口，必须归到列表项上，
+  // 否则进子页时侧边栏整块不高亮，用户会以为「点丢了」
+  if (path.startsWith('/admin/quizzes')) return '/admin/quizzes'
   return path
 }
 
@@ -246,6 +261,9 @@ export function resolveActiveMenu(path) {
  */
 export function resolveBreadcrumb(path) {
   if (path.includes('/submissions')) return ['上机作业管理', '提交审阅']
+  if (path === '/admin/quizzes/new') return ['上机作业管理', '新建测验']
+  if (/^\/admin\/quizzes\/[^/]+\/edit$/.test(path)) return ['上机作业管理', '编辑测验']
+  if (/^\/admin\/quizzes\/[^/]+\/attempts$/.test(path)) return ['上机作业管理', '测验作答情况']
   const name = PAGE_TITLES[path]
   if (!name) return ['TeachHub']
   return [name]

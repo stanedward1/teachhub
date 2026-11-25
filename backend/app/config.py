@@ -99,6 +99,17 @@ class Settings(BaseSettings):
     # 注意：这是磁盘路径，与前端访问的 URL 前缀「/uploads/avatars/」无关。
     AVATAR_DIR: str = os.path.join(UPLOAD_DIR, "avatars")
 
+    # ---------------- 数据库备份 ----------------
+    # 备份文件落盘目录。**默认与 uploads 分开**：备份是整库快照（含全部租户数据），
+    # 而 uploads 目录会被 `/uploads` 静态路由对外下发 —— 两者混放等于把数据库
+    # 明文备份公开下载（任何人都能 GET 到）。分开是这里唯一的硬要求。
+    BACKUP_DIR: str = os.path.join(os.path.dirname(os.path.dirname(__file__)), "backups")
+    # 保留最近的 N 份备份，超出后自动删最旧的。0 或负数表示不自动清理。
+    BACKUP_KEEP: int = 20
+    # 单次备份允许的最大行数保护：超过则拒绝（防止误把 GB 级库拖进内存）。
+    # 备份走纯 Python 逐表导出，需要把表数据读进内存拼 SQL。
+    BACKUP_MAX_ROWS: int = 2_000_000
+
     # ---------------- 前端静态产物托管（生产单端口部署） ----------------
     # 开启后由本服务直接下发 `frontend/dist`（含 GZip 与带哈希资源的长缓存），
     # 关闭时后端只提供 API —— 开发态仍由 Vite dev server 承载，行为不变。

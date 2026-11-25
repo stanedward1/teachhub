@@ -60,6 +60,23 @@ const routes = [
         name: 'practice',
         component: () => import('../views/student/Practice.vue'),
       },
+      {
+        // 在线测验：列表 → 作答 → 成绩。与 /homework（上机作业）并列而非合并，
+        // 因为测验有独立的三段流程（限时作答、自动判分、逐题解析）。
+        path: 'quizzes',
+        name: 'student-quizzes',
+        component: () => import('../views/student/QuizList.vue'),
+      },
+      {
+        path: 'quizzes/:id/take',
+        name: 'student-quiz-take',
+        component: () => import('../views/student/QuizTake.vue'),
+      },
+      {
+        path: 'quizzes/:id/result',
+        name: 'student-quiz-result',
+        component: () => import('../views/student/QuizResult.vue'),
+      },
       { path: 'profile', name: 'profile', component: () => import('../views/student/Profile.vue') },
     ],
   },
@@ -101,6 +118,37 @@ const routes = [
         path: 'homework/:id/submissions/:submissionId',
         name: 'admin-submission-detail',
         component: () => import('../views/admin/SubmissionDetail.vue'),
+      },
+      {
+        // 在线测验（与「试卷管理」/exams 是两套东西：那张表只是文件归档）
+        path: 'quizzes',
+        name: 'admin-quizzes',
+        component: () => import('../views/admin/Quizzes.vue'),
+      },
+      {
+        path: 'quizzes/new',
+        name: 'admin-quiz-new',
+        component: () => import('../views/admin/QuizEditor.vue'),
+      },
+      {
+        path: 'quizzes/:id/edit',
+        name: 'admin-quiz-edit',
+        component: () => import('../views/admin/QuizEditor.vue'),
+      },
+      {
+        path: 'quizzes/:id/attempts',
+        name: 'admin-quiz-attempts',
+        component: () => import('../views/admin/QuizAttempts.vue'),
+      },
+      {
+        path: 'promotion',
+        name: 'admin-promotion',
+        component: () => import('../views/admin/Promotion.vue'),
+      },
+      {
+        path: 'backups',
+        name: 'admin-backups',
+        component: () => import('../views/admin/Backups.vue'),
       },
       {
         path: 'students',

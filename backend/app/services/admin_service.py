@@ -663,19 +663,23 @@ def set_setting(db: Session, key: str, payload: dict, user: User) -> dict:
 
 
 def upgrade_grade(db: Session, user: User) -> dict:
-    """年级升级：一年级→二年级……入学年份递增。"""
-    classes = db.query(Classroom).all()
-    order = {"一年级": 1, "二年级": 2, "三年级": 3, "四年级": 4, "五年级": 5, "六年级": 6}
-    reverse = {v: k for k, v in order.items()}
-    upgraded = 0
-    for c in classes:
-        cur = order.get(c.grade or "")
-        if cur and cur < 6:
-            c.grade = reverse[cur + 1]
-            upgraded += 1
-    audit(db, user, "upgrade_grade", detail=f"升级班级数={upgraded}")
-    db.commit()
-    return {"upgraded": upgraded}
+    """年级升级（兼容旧接口 ``POST /api/settings/upgrade-grade``）。
+
+    🔴 2026-11-23 重做：旧实现直接 ``db.query(Classroom).all()`` 再逐个 ``grade+1``，
+    实测有三处硬伤（详见 ``app/services/promotion_service.py`` 模块 docstring）：
+
+    1. **跨校**：平台超管调用时租户上下文为 NULL，``.all()`` 不过滤 ⇒ 一次点击
+       升级了全平台所有学校的班级；
+    2. **越界**：年级序列写死到「六年级」，三年级会变成「四年级」——中职三年制下
+       三年级的正确动作是**毕业**；
+    3. **不可控**：NULL 年级静默跳过、无预览、审计只有一句数量。
+
+    现在一律走 ``promotion_service``：按学校解析范围、按可配置的年级序列计算动作、
+    最后一档置 ``is_graduated``、审计里写清「哪个班从哪档升到哪档」。
+    """
+    from app.services import promotion_service
+
+    return promotion_service.auto_execute(db, user)
 
 
 def list_audit_log_actions(db: Session, user: User) -> dict:

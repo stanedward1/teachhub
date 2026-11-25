@@ -385,7 +385,9 @@ async function openEdit(row) {
   // （先 clear 再重填，被移除的附件在 commit 后物理删除）。
   // 若直接用列表行回填，form.attachments 恒为空 ⇒ 编辑任意字段都会清空全部附件。
   // 因此必须先取详情（含 attachments）再打开弹窗；取不到就中止，绝不用空数组覆盖。
-  let attachments = []
+  // 注意：不要写成 `let attachments = []` —— 初值永远不会被读到（try 成功即覆盖、
+  // 失败直接 return），eslint 的 no-useless-assignment 会因此让 `npm run lint` 整体失败。
+  let attachments
   try {
     const detail = await homeworkApi.assignment(row.id)
     attachments = (detail.attachments || []).map((a) => ({

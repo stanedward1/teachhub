@@ -21,6 +21,12 @@ htmlcov/
 .coverage
 coverage.xml
 
+# 测试目录与 pytest 配置：**有意不入版本控制**（本地回归用，内含针对本地数据的
+# 硬编码班级/学生 ID；pytest.ini 的 testpaths=tests 依赖目录存在，故一并排除）。
+# ⚠️ gitignore 只对未跟踪文件生效；要移出已跟踪文件必须显式 `git rm --cached`。
+backend/tests/
+backend/pytest.ini
+
 # Node
 node_modules/
 dist/
@@ -64,3 +70,15 @@ Thumbs.db
 .qa_chrome_s1/
 .qa_chrome_s2/
 .qa_tmp/
+
+# pytest basetemp / 上传目录残留（跑全量回归时会生成，体积可达数 MB）
+.tmp/
+backend/.tmp/
+backend/.bt_lead_final/
+
+# 一次性调试脚本与扫描输出（非项目源码，前缀下划线表示临时）
+backend/_*.py
+backend/py_scan*.json
+# 数据库备份产物（整库快照，含全部租户数据；绝不能进版本控制）
+backend/backups/
+*.sql.dump

@@ -19,7 +19,7 @@ from app.schemas import (
     SchoolAiSetting,
     StudentDeviceSetting,
 )
-from app.services import admin_service, ai_admin_service
+from app.services import admin_service, ai_admin_service, promotion_service
 
 router = APIRouter(prefix="/api", tags=["系统管理"])
 
@@ -63,7 +63,35 @@ def set_setting(key: str, payload: dict, user=Depends(admin_dep), db: Session = 
 
 @router.post("/settings/upgrade-grade")
 def upgrade_grade(user=Depends(admin_dep), db: Session = Depends(get_db)):
+    """旧入口：无条件全校升班（前端「系统设置」页的按钮仍在调）。
+
+    保留是为了不打断线上页面；新功能请用下面的「学年升班」预览/执行两步接口，
+    它能先看清楚每个班会发生什么再动手。
+    """
     return admin_service.upgrade_grade(db=db, user=user)
+
+
+# ---------------- 学年升班（预览 → 确认 → 执行） ----------------
+@router.get("/admin/promotion/preview")
+def preview_promotion(
+    school_id: int | None = None,
+    user=Depends(admin_dep),
+    db: Session = Depends(get_db),
+):
+    """预览升班计划（只读）。平台超管必须传 ``school_id``，不会默认「全平台」。"""
+    return promotion_service.preview_promotion(db, user, school_id)
+
+
+@router.post("/admin/promotion/execute")
+def execute_promotion(
+    payload: dict, user=Depends(admin_dep), db: Session = Depends(get_db)
+):
+    """执行升班。body: ``{"class_ids": [...], "school_id": 1}``（两者都可省略）。
+
+    ``class_ids`` 省略 = 本校全部班级；动作由服务端按当前库状态重算，
+    前端传的 ``new_grade`` 一律不采纳。
+    """
+    return promotion_service.execute_promotion(db, payload, user)
 
 
 @router.get("/admin/audit-logs/actions")

@@ -1,6 +1,6 @@
 # TeachHub 数据库 ER 图
 
-> 更新：2026-11-03 ｜ 数据库：MySQL 8.0（InnoDB，外键强制）｜ 表数：43 张 ｜ 外键：83 个（模型定义口径，实测：CASCADE 22 / SET NULL 2 / 显式 RESTRICT 1 / 未显式设置（默认 RESTRICT 语义）58）｜ 迁移：36 个 revision（线性单链，head `aa11bb22cc33`）
+> 更新：2026-11-24 ｜ 数据库：MySQL 8.0（InnoDB，外键强制）｜ 表数：47 张 ｜ 外键：95 个（模型定义口径，实测：CASCADE 27 / SET NULL 2 / 显式 RESTRICT 1 / 未显式设置（默认 RESTRICT 语义）65）｜ 迁移：37 个 revision（线性单链，head `b8c9d0e1f2a3`）
 
 ## 一、实体关系总览（Mermaid）
 
@@ -77,11 +77,24 @@ erDiagram
     USERS o|--o| STUDENTS : "硬关联(student_id, SET NULL)"
     STUDENTS ||--o{ AI_COMPANION_USAGE_DAILY_STUDENT : "每生配额(student_id, CASCADE)"
 
+    %% ============ 在线测验（2026-11-24） ============
+    CLASSROOMS ||--o{ QUIZZES : "下发"
+    USERS ||--o{ QUIZZES : "组卷(created_by)"
+    SCHOOLS o|--o{ QUIZZES : "租户归属(school_id)"
+    QUIZZES ||--o{ QUIZ_QUESTIONS : "题目(quiz_id, CASCADE)"
+    QUIZZES ||--o{ QUIZ_ATTEMPTS : "作答(quiz_id, CASCADE)"
+    STUDENTS ||--o{ QUIZ_ATTEMPTS : "作答人(student_id, CASCADE)"
+    QUIZ_ATTEMPTS ||--o{ QUIZ_ANSWERS : "逐题作答(attempt_id, CASCADE)"
+    QUIZ_QUESTIONS ||--o{ QUIZ_ANSWERS : "题目(question_id, CASCADE)"
+    SCHOOLS o|--o{ QUIZ_QUESTIONS : "租户归属(school_id)"
+    SCHOOLS o|--o{ QUIZ_ATTEMPTS : "租户归属(school_id)"
+    SCHOOLS o|--o{ QUIZ_ANSWERS : "租户归属(school_id)"
+
     %% ============ 审计 ============
     USERS ||--o{ OPERATION_LOGS : "操作人"
 ```
 
-## 二、表清单（按域分组，43 张）
+## 二、表清单（按域分组，47 张）
 
 | 域 | 表名 | 关键字段 | 说明 |
 | --- | --- | --- | --- |
@@ -97,6 +110,10 @@ erDiagram
 | | `submission_comments` | submission_id、teacher_id、score | 提交点评 |
 | | `excellent_works` | submission_id(唯一)、selected_by、source | 优秀作品；`source` 区分来源（`manual` 教师评选 / `ai_recommended` AI 推荐被采纳或自动入库） |
 | | `work_comments` | excellent_id、user_id | 作品评论 |
+| 在线测验（2026-11-24） | `quizzes` | class_id、created_by、status、start_at/end_at、duration_minutes、show_result | 测验（`status` = `draft`/`published`/`closed`；`total_score` 由题目 `score` 累加；**发布后锁题**——改题会让历史作答指向另一道题，判分与统计无法自动修复）。⚠️ 与 `exams` 无关：`exams` 只是试卷文件归档，无题目/作答/判分 |
+| | `quiz_questions` | quiz_id、order_no、qtype、content、options(JSON 文本)、answer、analysis、score | 题目（唯一 `uq_quiz_question_order = (quiz_id, order_no)`）；`qtype` ∈ `single`/`multiple`/`judge`/`fill`/`short`；`options` 存 JSON 数组 `[{key,text}]`；`answer` 语义随题型：单选 `A`、多选**升序串** `ACD`、判断 `A`/`B`（A=正确）、填空 `TCP\|\|传输控制协议`（`\|\|` 分隔多解）、简答存参考答案 |
+| | `quiz_attempts` | quiz_id、student_id、status、started_at、submitted_at、duration_seconds、objective_score、subjective_score、total_score | 作答记录（唯一 `uq_quiz_attempt_student = (quiz_id, student_id)` ⇒ 一人一卷一条；双击「开始作答」由 `IntegrityError` 退化为复用现有记录）；`status` = `in_progress`/`submitted`（含主观题待判）/`graded` |
+| | `quiz_answers` | attempt_id、question_id、answer、is_correct、score | 逐题作答（唯一 `uq_quiz_answer_question = (attempt_id, question_id)`）；`is_correct` **三态**：`1/0` = 客观题判定，`NULL` = 主观题待教师判 —— 不需要额外的状态列 |
 | 工作台 | `scores` | student_id、subject、score、exam_name | 成绩 |
 | | `leaves` | student_id、start/end_date、status | 请假 |
 | | `communications` | student_id、method | 家校沟通 |
@@ -133,7 +150,7 @@ erDiagram
 
 MySQL InnoDB 强制外键约束，删除策略已按「关系语义」分层：
 
-### 1. CASCADE（22 个，纯从属关系）
+### 1. CASCADE（27 个，纯从属关系）
 
 从属数据随父记录删除自动级联：
 
@@ -159,6 +176,9 @@ MySQL InnoDB 强制外键约束，删除策略已按「关系语义」分层：
 | `ai_companion_conversations` | student_id / assignment_id | students / assignments |
 | `ai_companion_messages` | conversation_id | ai_companion_conversations |
 | `ai_companion_usage_daily_student` | student_id | students |
+| `quiz_questions` | quiz_id | quizzes |
+| `quiz_attempts` | quiz_id / student_id | quizzes / students |
+| `quiz_answers` | attempt_id / question_id | quiz_attempts / quiz_questions |
 
 ### 2. RESTRICT（默认，归属/操作人关系）
 
@@ -172,6 +192,7 @@ MySQL InnoDB 强制外键约束，删除策略已按「关系语义」分层：
 - `ai_credentials.updated_by`（凭证最后修改的超管）→ 操作人；`ai_grading_results.school_id`、`ai_companion_conversations.school_id`、`ai_companion_messages.school_id`、`ai_companion_usage_daily_student.school_id`、`ai_usage_daily_school.school_id`、`ai_usage_daily_companion_school.school_id` → 租户归属（与其它业务表 `school_id` 同约定，均无 `ondelete`）
 - `talks.teacher_id`、`work_logs.teacher_id`、`class_plans.teacher_id` 等 → 教师归属
 - `weekly_reports.created_by`、`import_history.user_id` → 创建人
+- `quizzes.school_id` / `class_id` / `created_by`、`quiz_questions.school_id`、`quiz_attempts.school_id` / `graded_by`、`quiz_answers.school_id` → 测验的租户归属 / 班级归属 / 组卷人与判分人（均未显式 `ondelete`，删班级或教师时保留卷子与作答，由应用层处理）
 - `schools.created_by` → 学校创建人
 
 > 代码双保险：`cleanup.py` 的 `purge_student_data()` / `purge_user_data()` 在删除学生/账号时按「叶子 → 根」拓扑显式级联清理，与 DB CASCADE 兼容（先删子表再删父表，无副作用）。

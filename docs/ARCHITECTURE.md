@@ -67,6 +67,7 @@ teachhub/
 │   │   │   ├── workbench.py   #   Score / Leave / Communication / Resource / Exam / Seat / Setting / ImportHistory / StudentProfileTag / WeeklyReport / StudentBoardHistory
 │   │   │   ├── classlog.py    #   WorkLog / ClassPlan / TeacherPlan / Schedule / Activity / Talk / ReturnRecord / Performance / StudentComment
 │   │   │   ├── refresh_token.py #   RefreshToken（刷新令牌：轮换 + 撤销，仅存 sha256 摘要）
+│   │   │   ├── quiz.py        #   Quiz / QuizQuestion / QuizAttempt / QuizAnswer（在线测验，4 张表**全部**带 school_id，含从属表）
 │   │   │   └── operation_log.py
 │   │   ├── routers/           # 按业务域分组的 API 路由
 │   │   │   ├── auth.py        #   登录/注册/注册开关状态/密码/学校下拉（含登录限流）
@@ -86,6 +87,8 @@ teachhub/
 │   │   │   │   ├── reports.py       #   班级周报
 │   │   │   │   └── __init__.py      #   聚合导出统一 router
 │   │   │   ├── classlog.py    #   班级日志（日志/计划/课表/活动/谈心/返校/表现/评语）
+│   │   │   ├── quizzes.py     #   在线测验（组卷/发布/截止/作答/判分/统计，14 个 operation）
+│   │   │   ├── backups.py     #   数据库备份/恢复（6 个 operation，全部 require_super_admin）
 │   │   │   ├── attendance.py  #   考勤点名 + 出勤率统计
 │   │   │   ├── mobile.py      #   移动端专用接口（学生速查 + 画像概览）
 │   │   │   ├── admin.py       #   账号管理 / 系统设置 / 数据看板 / 审计日志 / 平台概览 / 平台注册开关 / AI 凭证与批改开关 / **校级 AI 配置（GET/PUT `/admin/schools/{id}/ai-settings`，require_super_admin）**
@@ -96,9 +99,12 @@ teachhub/
 │   │   │   ├── ai_client.py / ai_attachments.py / ai_image.py / ai_grading.py / ai_admin_service.py  # AI 批改：模型客户端 / 附件解析 / 图片管线（内容嗅探·缩放·EXIF）/ 批改调度与降级 / 超管凭证与开关
 │   │   │   ├── ai_analysis.py  # 任务分数分布「AI 综合分析」：复用 score_distribution 取数 + ai_grading 的凭证/双池额度/_call_model，只读出班级综合评价（不写批改结果、不落缓存）
 │   │   │   ├── ai_companion.py / ai_companion_teacher.py  # AI 学伴：学生问答链路（上下文组装 + 模型调用 + V1 启发式护栏 + 落库 + **平台池四原语 + 每生配额三原语 + 校池原语（三闸：每生→学校→平台）**）/ 教师侧**只读**查询（本班会话列表 + 单会话详情 + 审计）
+│   │   │   ├── quiz_service.py      # 在线测验：组卷校验 / 服务端判分（多选升序、填空多解）/ 作答与交卷 / 统计（先换百分制再分档）
+│   │   │   ├── promotion_service.py # 学年升班：预览→确认两步，年级序列可配（settings.grade_sequence），执行带乐观并发校验
+│   │   │   ├── backup_service.py    # 数据库备份/恢复：纯 Python dump（无 mysqldump）、手写 split_sql、恢复前自动备份 + MDL 自锁规避
 │   │   │   └── workbench/     #   工作台子包：_common.py + scores/leaves/communications/resources/exams/seats/imports/profile/reports_service.py
 │   │   └── seed.py            # 假数据生成（多租户：默认校 + 第二校）
-│   ├── alembic/               # 数据库迁移（Alembic，schema 唯一来源，当前 36 个 revision，head aa11bb22cc33）
+│   ├── alembic/               # 数据库迁移（Alembic，schema 唯一来源，当前 37 个 revision，head b8c9d0e1f2a3）
 │   ├── logs/                  # 运行日志（teachhub.log，按天滚动保留 30 天，不入库）
 │   ├── tests/                 # pytest 自动化测试（含 test_multi_tenant.py）
 │   ├── pytest.ini            # pytest 配置（testpaths = tests，仅收集 tests/）
@@ -124,8 +130,8 @@ teachhub/
 │   │   ├── components/        # ImportDialog / Markdown / MarkdownEditor / StudentSelect / StudentCard / SortBar / PaginationBar / StateView（四态接入层）/ VirtualList / AiGradingPanel（AI 批改纯展示面板，学生口径）/ AiCompanionDrawer（AI 学伴**学生端可写**抽屉）/ CompanionConversationPanel（AI 学伴**教师端只读**面板）
 │   │   ├── components/state/  # 三态原子组件 SkeletonTable / ErrorState / EmptyState（仅供 StateView 内部使用，外部勿直接引用）
 │   │   ├── mobile/            # 移动端（Vant）：layout + views + api
-│   │   ├── views/student/     # 学生端页面（登录/作业/优秀作品/我的提交+详情/学习资源/资料）
-│   │   └── views/admin/       # 管理端页面（29 个，含 Schools 学校管理、PlatformSettings 平台设置）
+│   │   ├── views/student/     # 学生端页面（登录/作业/优秀作品/我的提交+详情/学习资源/资料/在线测验三页：列表·作答·成绩）
+│   │   └── views/admin/       # 管理端页面（35 个，含 Schools 学校管理、PlatformSettings 平台设置、Quizzes/QuizEditor/QuizAttempts 在线测验、Promotion 学年升班、Backups 数据库备份）
 │   │       ├── students/      #   Students 子件：表单/密码/变更历史/饼图/头像单元格
 │   │       └── scores/        #   Scores 子件：成绩分析 / 录入弹窗
 │   ├── vite.config.js         # dev 代理 /api、/uploads → 8080（:5173）
@@ -174,7 +180,7 @@ teachhub/
 
 ## 5. 数据模型概览
 
-### 5.1 表清单（43 张表）
+### 5.1 表清单（47 张表）
 
 | 域 | 表 | 关键字段 |
 | --- | --- | -------- |
@@ -184,6 +190,7 @@ teachhub/
 | AI 批改 | `ai_credentials` / `ai_grading_results` / `ai_usage_daily` / `ai_usage_daily_school` | 平台级 AI 凭证（**无 `school_id` 列**，密钥 Fernet 密文）/批改结果（`submission_id` 唯一，`status` pending/success/failed，与教师评语并列存储互不覆盖）/**平台级 AI 日用量计数**（`day` 唯一、`call_count`，与结果行生命周期解耦，额度投递前原子预留，无 `school_id` 列）/**校级 AI 日用量计数**（唯一 `(day, school_id)`，`school_id` NOT NULL → `schools.id`；校池为可选叠加层，未配置校池 = 不写本表） |
 | AI 学伴 | `ai_companion_conversations` / `ai_companion_messages` / `ai_usage_daily_companion` / `ai_usage_daily_companion_school` / `ai_companion_usage_daily_student` | 学伴会话（`uq_ai_companion_conv_scope = (school_id, student_id, assignment_id)`，一学生×一作业一行，含 `school_id` 受 ORM 隔离）/学伴消息（`role` user/assistant，含 `refused` 拒答标记、`finish_reason`、token 计数；**冗余 `school_id`** 由 `before_flush` 自动回填）/学伴**独立额度计数**（`day` 唯一、`call_count`，🔴 **无 `school_id` 列**：平台级成本刹车，与批改的 `ai_usage_daily` **互不挤占**、两把行锁互不阻塞）/**校级学伴日用量计数**（唯一 `(day, school_id)`，`school_id` NOT NULL → `schools.id`；与批改校池同构、同哲学「每池一表一把锁」）/**每生独立配额计数**（唯一 `(day, student_id)`，含 `school_id`） |
 | 工作台 | `scores` / `leaves` / `attendance` / `communications` / `resources` / `exams` / `seats` / `settings` / `student_profile_tags` / `weekly_reports` / `student_board_history` | 成绩/请假/考勤点名/沟通/资源/试卷/座位/设置/画像标签/周报/住宿历史 |
+| 在线测验 | `quizzes` / `quiz_questions` / `quiz_attempts` / `quiz_answers` | 测验（`status` draft/published/closed，发布后锁题）/题目（唯一 `(quiz_id, order_no)`，`qtype` single/multiple/judge/fill/short，`options` 存 JSON）/作答记录（唯一 `(quiz_id, student_id)` ⇒ 一人一卷一条，双击由 `IntegrityError` 退化）/逐题作答（唯一 `(attempt_id, question_id)`，`is_correct` 三态：`1/0` 客观判定、`NULL` 主观待判）。**4 张表全部带 `school_id`**（含同属表，刻意不复制 `assignment_attachments` 那种隔离盲区）。⚠️ 与 `exams` 无关，后者只是试卷文件归档 |
 | 日志 | `work_logs` / `class_plans` / `teacher_plans` / `schedules` / `activities` / `talks` / `return_records` / `performances` / `student_comments` | 日志/计划/课表/活动/谈心/返校/表现/评语 |
 | 审计 | `operation_logs` | 操作审计日志（含 class_id 班级维度） |
 | 导入 | `import_history` | 数据导入历史（类型/文件名/成功/失败/错误详情） |
@@ -207,12 +214,12 @@ teachhub/
 
 ### 5.3 外键删除策略（分层）
 
-外键共 83 个（模型定义口径，2026-11-03 实测 `Base.metadata` 逐列统计）。删除规则分四层：**25 个显式声明 `ondelete`（CASCADE 22 / SET NULL 2 / RESTRICT 1）**，其余 58 个**未显式设置**（`ondelete=None`，InnoDB 默认行为等价 RESTRICT）：
+外键共 95 个（模型定义口径，2026-11-24 实测 `Base.metadata` 逐列统计）。删除规则分四层：**30 个显式声明 `ondelete`（CASCADE 27 / SET NULL 2 / RESTRICT 1）**，其余 65 个**未显式设置**（`ondelete=None`，InnoDB 默认行为等价 RESTRICT）：
 
-- **CASCADE（22 个，纯从属关系）**：作业链（`assignment_attachments`/`submissions`→`assignments`、`excellent_works`/`submission_comments`→`submissions`、`work_comments`→`excellent_works`、`ai_grading_results`→`submissions`）+ **AI 学伴链（`ai_companion_conversations`→`students`/`assignments`、`ai_companion_messages`→`ai_companion_conversations`、`ai_companion_usage_daily_student`→`students`）** + 学生业务链（`scores`/`attendance`/`leaves`/`performances`/`communications`/`talks`/`return_records`/`student_comments`/`student_profile_tags`/`student_board_history`/`submissions`→`students`）。删父记录自动级联删子记录。
+- **CASCADE（27 个，纯从属关系）**：作业链（`assignment_attachments`/`submissions`→`assignments`、`excellent_works`/`submission_comments`→`submissions`、`work_comments`→`excellent_works`、`ai_grading_results`→`submissions`）+ **AI 学伴链（`ai_companion_conversations`→`students`/`assignments`、`ai_companion_messages`→`ai_companion_conversations`、`ai_companion_usage_daily_student`→`students`）** + **在线测验链（`quiz_questions`→`quizzes`、`quiz_attempts`→`quizzes`/`students`、`quiz_answers`→`quiz_attempts`/`quiz_questions`）** + 学生业务链（`scores`/`attendance`/`leaves`/`performances`/`communications`/`talks`/`return_records`/`student_comments`/`student_profile_tags`/`student_board_history`/`submissions`→`students`）。删父记录自动级联删子记录。
 - **SET NULL（2 个，归属可空）**：`refresh_tokens.school_id` → `schools.id`（学校删除后令牌保留但失去租户归属；平台超管的令牌本即 `NULL`）；`users.student_id` → `students.id`（学生档案删除后登录账号保留但断开硬关联，回退「班级+姓名」软关联）。
 - **RESTRICT（1 个，显式声明）**：`users.class_id` → `classrooms.id`（班级下有账号时禁止删班，由 DB 兜底；应用层另有 `delete_classroom` 的前置校验）。
-- **默认 RESTRICT 语义（58 个，`ondelete` 未显式设置）**：这些列在模型中**未声明** `ondelete`，依赖 InnoDB 默认行为（不级联、不置空）：`classrooms.teacher_id`、`class_teachers.teacher_id`、`assignments.created_by`、`excellent_works.selected_by`、`ai_credentials.updated_by`、各日志表的 `teacher_id`/`created_by`/`changed_by` 等，以及所有 `school_id`/`class_id` 引用（含 `ai_grading_results.school_id`、`ai_companion_conversations.school_id`、`ai_companion_messages.school_id`、`ai_companion_usage_daily_student.school_id`、**两张 AI 校池表的 `school_id`**：`ai_usage_daily_school` / `ai_usage_daily_companion_school`）。删归属主体时保留业务数据，由应用层显式处理。
+- **默认 RESTRICT 语义（65 个，`ondelete` 未显式设置）**：这些列在模型中**未声明** `ondelete`，依赖 InnoDB 默认行为（不级联、不置空）：`classrooms.teacher_id`、`class_teachers.teacher_id`、`assignments.created_by`、`excellent_works.selected_by`、`ai_credentials.updated_by`、各日志表的 `teacher_id`/`created_by`/`changed_by` 等、**测验的 `quizzes.school_id`/`class_id`/`created_by`、`quiz_questions.school_id`、`quiz_attempts.school_id`/`graded_by`、`quiz_answers.school_id`**，以及所有 `school_id`/`class_id` 引用（含 `ai_grading_results.school_id`、`ai_companion_conversations.school_id`、`ai_companion_messages.school_id`、`ai_companion_usage_daily_student.school_id`、**两张 AI 校池表的 `school_id`**：`ai_usage_daily_school` / `ai_usage_daily_companion_school`）。删归属主体时保留业务数据，由应用层显式处理。
 - **代码双保险**：`cleanup.py` 的 `purge_student_data`/`purge_user_data` 按「叶子→根」拓扑倒序先删子表再删父表，与 DB CASCADE 兼容（先显式清空，CASCADE 无副作用）。
 
 > 说明一：模型大多**不定义 ORM relationship**，关联查询通过 `db.get()` / `filter()` 手动完成，以避免模块间循环 import；唯一例外是同文件内的 `Assignment ↔ AssignmentAttachment`（一对多，用 `relationship` + `cascade="all, delete-orphan"` 实现附件级联删除）。

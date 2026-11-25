@@ -8,6 +8,7 @@
         </div>
         <nav class="nav-links">
           <router-link to="/homework" active-class="active">我的作业</router-link>
+          <router-link to="/quizzes" active-class="active">在线测验</router-link>
           <router-link to="/excellent" active-class="active">优秀作品</router-link>
           <router-link to="/my-submissions" active-class="active">我的提交</router-link>
           <router-link to="/practice" active-class="active">学习资源</router-link>
@@ -152,8 +153,8 @@ function onCommand(cmd) {
     padding: 0 12px;
     gap: 16px;
   }
-  /* 四个站内导航项在 360~390px 宽度下刚好临界：收窄内边距与间距使其完整显示，
-     更窄的屏幕仍由上面的横向滚动兜底 */
+  /* 站内导航项在 360~390px 宽度下早已超出临界：收窄内边距与间距后仍由上面的
+     横向滚动兜底（新增「在线测验」后共 5 项，小屏必然横向滚动，这是预期行为） */
   .nav-links {
     gap: 2px;
     overflow-x: auto;

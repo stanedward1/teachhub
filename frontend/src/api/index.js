@@ -254,6 +254,57 @@ export const adminApi = {
     request.put(`/api/admin/schools/${schoolId}/ai-settings`, data),
 }
 
+// ============ 在线测验 ============
+// 与「试卷管理」(`examApi`) 无关：那张表只是 doc/pdf 文件归档。
+// 这里是完整的组卷 → 发布 → 作答 → 判分 → 统计闭环。
+export const quizApi = {
+  list: (params) => request.get('/api/quizzes', { params }),
+  detail: (id) => request.get(`/api/quizzes/${id}`),
+  create: (data) => request.post('/api/quizzes', data),
+  update: (id, data) => request.put(`/api/quizzes/${id}`, data),
+  remove: (id) => request.delete(`/api/quizzes/${id}`),
+  publish: (id) => request.post(`/api/quizzes/${id}/publish`),
+  close: (id) => request.post(`/api/quizzes/${id}/close`),
+  attempts: (id, params) => request.get(`/api/quizzes/${id}/attempts`, { params }),
+  // 单份答卷详情（判分弹窗用）：题干 + 标准答案 + 学生作答 + 当前得分
+  attempt: (id, attemptId) => request.get(`/api/quizzes/${id}/attempts/${attemptId}`),
+  // 判主观题：body { grades: [{question_id, score, comment}] }，一次提交即最终结果
+  grade: (id, attemptId, data) =>
+    request.post(`/api/quizzes/${id}/attempts/${attemptId}/grade`, data),
+  stats: (id) => request.get(`/api/quizzes/${id}/stats`),
+  // 学生端
+  start: (id) => request.post(`/api/quizzes/${id}/start`),
+  submit: (id, data) => request.post(`/api/quizzes/${id}/submit`, data),
+  result: (id) => request.get(`/api/quizzes/${id}/result`),
+}
+
+// ============ 学年升班 ============
+// 预览 → 确认 → 执行。执行时把预览里每个班的 `grade` 一并回传，服务端据此做
+// 乐观并发校验（连点两次确认不会连升两档）。
+export const promotionApi = {
+  preview: (params) => request.get('/api/admin/promotion/preview', { params }),
+  execute: (data) => request.post('/api/admin/promotion/execute', data),
+}
+
+// ============ 数据库备份 / 恢复 ============
+// 仅平台超管可用（整库快照含全部租户数据）。
+// 恢复必须在 body 里传 confirm: '恢复' —— 不可回滚，前端让用户手输这两个字。
+export const backupApi = {
+  list: () => request.get('/api/admin/backups'),
+  create: (data) => request.post('/api/admin/backups', data || {}),
+  upload: (formData) =>
+    request.post('/api/admin/backups/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }),
+  download: (name) =>
+    request.get(`/api/admin/backups/${encodeURIComponent(name)}/download`, {
+      responseType: 'blob',
+    }),
+  restore: (name, confirm) =>
+    request.post(`/api/admin/backups/${encodeURIComponent(name)}/restore`, { confirm }),
+  remove: (name) => request.delete(`/api/admin/backups/${encodeURIComponent(name)}`),
+}
+
 // ============ 文件上传 ============
 export function uploadFile(file) {
   const form = new FormData()

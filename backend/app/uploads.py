@@ -153,7 +153,7 @@ def zip_expansion_reason(src) -> str | None:
 
 
 # ---------------- 相对路径解析（唯一安全口径） ----------------
-def resolve_upload_path(rel: str) -> str:
+def resolve_upload_path(rel: str, base_dir: str | None = None) -> str:
     """把「上传目录内的相对路径」解析成磁盘绝对路径，并**强制约束在上传目录内**。
 
     这是全项目**唯一**的「相对 filepath → 磁盘路径」实现。历史上
@@ -173,12 +173,15 @@ def resolve_upload_path(rel: str) -> str:
 
     Args:
         rel: 相对路径，如 ``a.txt``、``uploads/a.txt``、``not/exist/missing.pdf``。
+        base_dir: 存储根目录，缺省为 ``settings.UPLOAD_DIR``。数据库备份目录
+            （``settings.BACKUP_DIR``）复用的就是同一套判据 —— 判据只留一份，
+            绝不为「另一种文件目录」再抄一遍（抄一份就漏一份）。
 
     Returns:
         磁盘绝对路径（可能指向尚不存在的文件，由调用方判存在）。
 
     Raises:
-        ValueError: 路径为空、含 NUL、绝对路径 / 带盘符、或解析后逃出上传目录。
+        ValueError: 路径为空、含 NUL、绝对路径 / 带盘符、或解析后逃出存储目录。
     """
     raw = "" if rel is None else str(rel)
     if not raw.strip():
@@ -186,7 +189,7 @@ def resolve_upload_path(rel: str) -> str:
     raw = raw.strip()
     if "\x00" in raw:
         raise ValueError("文件路径非法")
-    base = os.path.realpath(settings.UPLOAD_DIR)
+    base = os.path.realpath(base_dir or settings.UPLOAD_DIR)
     # 统一分隔符后再判绝对路径，避免 `..\x` 或 `/x` 在 Windows 上漏判
     candidate = raw.replace("\\", os.sep).replace("/", os.sep)
     if os.path.isabs(candidate) or os.path.splitdrive(candidate)[0]:
@@ -205,13 +208,13 @@ def resolve_upload_path(rel: str) -> str:
     return full
 
 
-def ensure_upload_path(rel: str) -> str:
+def ensure_upload_path(rel: str, base_dir: str | None = None) -> str:
     """`resolve_upload_path` 的 HTTP 版本：非法路径 → **400**。
 
     供「请求体里带 filepath」的写接口在服务层直接调用，避免把穿越路径落库。
     """
     try:
-        return resolve_upload_path(rel)
+        return resolve_upload_path(rel, base_dir)
     except ValueError:
         raise HTTPException(
             status_code=400, detail="文件路径非法：只能引用上传目录内的文件"

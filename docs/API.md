@@ -1,6 +1,6 @@
 # TeachHub API 接口文档
 
-> 更新：2026-10-11 ｜ 前缀约定：所有接口以 `/api` 开头；作业平台以 `/api/homework` 为前缀；认证以 `/api/auth` 为前缀
+> 更新：2026-11-24 ｜ 前缀约定：所有接口以 `/api` 开头；作业平台以 `/api/homework` 为前缀；认证以 `/api/auth` 为前缀
 >
 > 认证方式：请求头 `Authorization: Bearer <token>`（登录/注册/注册开关状态/学校下拉/班级下拉/刷新令牌/登出/学习资源无需认证）。
 > 令牌双轨：登录返回的访问令牌字段名为 `token`（短期有效，用于鉴权），另有 `refresh_token`（长期有效，用于换取新令牌对，详见「一、认证」末段）。
@@ -9,7 +9,10 @@
 >
 > 响应契约（2026-11-04 起试点）：`GET /api/students`、`GET /api/classrooms`、`GET /api/homework/assignments` 已声明 `response_model`（`StudentListOut` / `ClassroomListOut` / `AssignmentListOut`），字段可直接从 `/openapi.json` 或 `/docs` 读取，并与服务层序列化输出由用例双向校验。**其余读接口仍为裸 dict**，字段以本文档为准。
 >
-> 规模（2026-10-01 实测）：**业务接口 157 条**（`/api/**`）+ **7 条非业务路由**（`/openapi.json`、`/docs`、`/docs/oauth2-redirect`、`/redoc`、`/`、`/health`、`/metrics`），合计 **164 条带方法的已注册路由**。本文件所有计数均以 `len(app.routes)=165` 为分母核对：165 = 164 条带方法路由 + 1 个 `/uploads` 静态目录**挂载**（挂载不是路由，不并入接口计数）。
+> 规模（2026-11-24 实测，`app.openapi()` 口径）：**182 个 operation**（`/api/**`，分布在 **139 条路径**）+ **3 条非业务 operation**（`/`、`/health`、`/metrics`），合计 **185 个 operation**。另有 4 条 Swagger/OpenAPI 文档路由（`/openapi.json`、`/docs`、`/docs/oauth2-redirect`、`/redoc`）与 1 个 `/uploads` 静态目录**挂载**，两者都不计入上面的 operation 数。
+>
+> ⚠️ **复核方式已变**（2026-11-24）：FastAPI 0.143 起 `app.routes` 里放的是 `_IncludedRouter` 占位对象（不再平铺展开），`len(app.routes)` 不再是有效分母（当前恒为 20）。请改用：
+> `python -c "from app.main import app; s=app.openapi(); print(len(s['paths']), sum(1 for p in s['paths'].values() for m in p if m in ('get','post','put','delete','patch')))"` ⇒ `139 185`
 
 ## 角色权限说明
 
@@ -60,7 +63,7 @@
 | DELETE | `/assignments/{id}` | 教师+ | 删除作业 |
 | GET | `/assignments/{id}/submissions` | 登录 | 提交列表（教师侧附 `ai_grading_status` / `ai_score` / `ai_excellent_candidate`，用于「AI 批改」按钮的结果反馈） |
 | GET | `/assignments/{id}/unsubmitted` | 教师+ | 未交名单（应交 = 班级在籍学生，未交 = 应交 − 已交） |
-| GET | `/assignments/{id}/score-distribution` | 教师+ | **分数段分布**（教师端「分数段查询」）：汇总（`total`/`submitted_count`/`scored_count`/`unscored_count`/`unsubmitted_count`）+ 五段人数（`segments[]`：每段仅含 `key`/`name`/`label`/`min`/`count`，**无 `max`** —— 分段是「只写下界」的半开区间：优秀 `min=90`／良好 80／中等 70／及格 60／不及格 0，`105`、`120`、`89.5` 均不会再落空）+ 三类名单（`scored_students` / `unscored_students` / `unsubmitted`），用于「按分数段查看学生」。**2026-10-11 契约扩展**：三类明细每条记录均带 `teacher_score` / `ai_score`（`int|null`，**缺失为 `null` 而非 `0`**——`0` 是合法分数须展示；前端据此决定「教师评分 / AI 评分」两列各自是否展示，单元格级缺失渲染为灰「—」，**不做整列隐藏**）。三类明细每条另带 `submission_id`（`int|null`）：**已提交学生（`scored_students` / `unscored_students`）为真实提交 id，供前端「点姓名跳转该生任务完成情况」详情页 `/admin/homework/{assignmentId}/submissions/{submissionId}`；未交（`unsubmitted`）恒为 `null`（无提交记录，不可跳转）**。⚠️ 明细里的 `id` 仍是 **student.id**（学生档案），与 `submission_id` 语义不同，勿混用。`scored_students` 另**保留**兼容字段 `score`（有效分 = 教师分优先、AI 兜底）/ `segment`（0-4）/ `segment_label`（旧柱状图与分段标记不受影响）。🔴 **AI 分仅 `status=success` 且有分才计入**（`pending` / `failed` 一律视为无分）——2026-10-11 修复：此前只过滤 `score IS NOT NULL`，会把失败/在跑的分误当成绩。口径自洽：`total = submitted_count + unsubmitted_count`、`submitted_count = scored_count + unscored_count`、`scored_count = Σ segments[].count`；三类名单**互斥**。「未交」口径同 `/unsubmitted`（本班在籍 `is_dropped_out=False` 且未提交者）。📌 **分段口径唯一真源 = `backend/app/constants.py::SCORE_BANDS`**（五段、**良好线 80**；教务看板「成绩分布」与学情评语档位共用同一常量，**禁止在 service 内另设阈值**——2026-10-18 统一前此处为 5 段/80、看板为 4 段/75，导致 78 分两处等级不同，见 REVIEW S-01）。权限 `require_teacher`（教师 = 本班班主任 ∪ 科任 ∪ 作业创建者；管理员不受限）；作业不存在 → **404**；学生 → **403** |
+| GET | `/assignments/{id}/score-distribution` | 教师+ | **分数段分布**（教师端「分数段查询」）：汇总（`total`/`submitted_count`/`scored_count`/`unscored_count`/`unsubmitted_count`）+ 五段人数（`segments[]`：每段仅含 `key`/`name`/`label`/`min`/`count`，**无 `max`** —— 分段是「只写下界」的半开区间：优秀 `min=90`／良好 80／中等 70／及格 60／不及格 0，`105`、`120`、`89.5` 均不会再落空）+ 三类名单（`scored_students` / `unscored_students` / `unsubmitted`），用于「按分数段查看学生」。**2026-10-11 契约扩展**：三类明细每条记录均带 `teacher_score` / `ai_score`（`int\|null`，**缺失为 `null` 而非 `0`**——`0` 是合法分数须展示；前端据此决定「教师评分 / AI 评分」两列各自是否展示，单元格级缺失渲染为灰「—」，**不做整列隐藏**）。三类明细每条另带 `submission_id`（`int\|null`）：**已提交学生（`scored_students` / `unscored_students`）为真实提交 id，供前端「点姓名跳转该生任务完成情况」详情页 `/admin/homework/{assignmentId}/submissions/{submissionId}`；未交（`unsubmitted`）恒为 `null`（无提交记录，不可跳转）**。⚠️ 明细里的 `id` 仍是 **student.id**（学生档案），与 `submission_id` 语义不同，勿混用。`scored_students` 另**保留**兼容字段 `score`（有效分 = 教师分优先、AI 兜底）/ `segment`（0-4）/ `segment_label`（旧柱状图与分段标记不受影响）。🔴 **AI 分仅 `status=success` 且有分才计入**（`pending` / `failed` 一律视为无分）——2026-10-11 修复：此前只过滤 `score IS NOT NULL`，会把失败/在跑的分误当成绩。口径自洽：`total = submitted_count + unsubmitted_count`、`submitted_count = scored_count + unscored_count`、`scored_count = Σ segments[].count`；三类名单**互斥**。「未交」口径同 `/unsubmitted`（本班在籍 `is_dropped_out=False` 且未提交者）。📌 **分段口径唯一真源 = `backend/app/constants.py::SCORE_BANDS`**（五段、**良好线 80**；教务看板「成绩分布」与学情评语档位共用同一常量，**禁止在 service 内另设阈值**——2026-10-18 统一前此处为 5 段/80、看板为 4 段/75，导致 78 分两处等级不同，见 REVIEW S-01）。权限 `require_teacher`（教师 = 本班班主任 ∪ 科任 ∪ 作业创建者；管理员不受限）；作业不存在 → **404**；学生 → **403** |
 | POST | `/assignments/{id}/ai-analysis` | 教师+ | **任务 AI 综合分析**（教师端「分数段分布」弹窗内的「AI 综合分析」按钮）：读取该任务的**任务要求 + 分数段统计 + 逐生 AI 批改结论（不含学生提交原文）**，压缩成一份受输入预算约束的摘要后**同步外呼一次**模型，返回**班级层面**的 Markdown 综合评价。返回 `{assignment_id, assignment_title, generated_at, stats, analysis, usage, budget_notes, omitted_count, truncated}`：`stats` 与 `/score-distribution` 同源（`total`/`submitted_count`/`scored_count`/`unscored_count`/`unsubmitted_count`/`segments[]` 逐项相等，另加 `avg_teacher_score`/`avg_ai_score`/`score_gap`/`ai_reviewed`/`ai_reviewed_pct`，**均分保留 1 位小数、无数据为 `null` 而非 0**）；`analysis` 为四节固定结构的 Markdown（总体情况 / 主要亮点 / 共性问题 / 教学建议）；`usage` 为 token 与耗时；`budget_notes` + `omitted_count` 如实说明「有多少学生明细因预算未参与」。🔴 **额度**：一次分析按「一次 AI 批改类调用」计费，**学校池与平台池各预留 1 次**（顺序同 `/ai-grade`：先学校后平台）；模型输出被截断时 `_call_model` 会自动重试一次并补记，故实际最多消耗 **2 次**（前端确认弹窗已按此措辞）。🔴 **零提交短路**：`submitted_count == 0` → **400「该任务还没有学生提交，无法生成分析」，且在预留额度之前拦截**（不扣任何额度、不写计数行）。其余 400：AI 服务未配置 / 总开关或本校闸关闭 / 校池或平台池耗尽；**409**（同一任务已有一次分析在跑，本次不预留额度、不扣费）；模型调用失败或返回空正文 → **502**。⏱ **超时口径**：同步外呼，单次上限 `AI_ANALYSIS_TIMEOUT`（默认 60s），截断重试最坏 2 次 ⇒ 前端该请求超时 180s。🔴 **只读不写**：本接口**不写** `ai_grading_results`、不改教师评语与任何成绩，也不落缓存 —— 每次点击都是一次新的真实调用。**只采信 `status=success` 的 AI 结果**（`pending`/`failed` 不参与，与 `/score-distribution` 同口径）；学生明细按五个分数段轮转抽样，超预算的被跳过并留痕。可见性与 `/score-distribution` 完全一致（作业不存在 404；学生 403；同校非本班教师 403；跨校 404）。 |
 | POST | `/assignments/{id}/ai-grade` | 教师+ | **触发 AI 批改（教师手动，批量）**：批改该作业下**尚未成功批改、且未在批改中**的提交；已批改（`success`）与**正在批改中（`pending`）**的一律跳过，剩余额度不足时按额度截断。返回 `{queued, skipped, already_graded, reason}`（全部已批改或全部在批改中 → **200** 且 `queued=0`，`reason` 区分「全部提交均已批改」/「其余提交正在批改中，请稍候」；`skipped` 恒为「未投递总数」）。**2026-10-08 修复：此前只剔除 `success`，教师双击会在后端非阻塞返回后二次投递 → 重复外呼 + 重复预扣配额。**非阻塞（仅入队）。400 档位：平台开关关「AI 批改总开关未开启」/ **学校闸关「本校已停用 AI 批改功能」** / 无凭证 / **校池尽「本学校今日 AI 批改次数已用完（今日已用 X 次），请明天再试」** / 平台池尽 |
 | GET | `/assignments/{id}/ai-grade/progress` | 教师+ | **查询某作业批量 AI 批改进度**（前端轮询用）。返回 `{total, success, failed, pending, ungraded, done, finished}`：`done = success + failed`，`ungraded = total − success − failed − pending`。终止字段 `finished = (pending == 0)`（表示「没有在跑的任务了」，**不是** `done == total`——额度截断时会出现 `ungraded > 0` 但 `pending == 0`，此时即应停止轮询并如实展示「还有 N 份未批改」）。纯聚合、无写操作、无外呼。作业不存在 → 404，非本班且非创建者教师 → 403 |
@@ -225,6 +228,33 @@
 >
 > 上限值为 `"0"` = 合法配置（今日 0 次，等效停用该池）；空串/非法/负值 = 不限（fail-open 与缺省一致）。两校池计数表：`ai_usage_daily_school` / `ai_usage_daily_companion_school`（唯一 `(day, school_id)`，均为 `schools.id` 外键）。🔴 防线：校内管理员经 `PUT /api/settings/{key}` 写 `school_` 前缀 key → **400**（黑名单，豁免既有 legacy key `school_name`）。
 
+### 学年升班 `/api/admin/promotion`（2026-11-24 新增）
+
+两步式：**预览 → 确认执行**，取代原「一键升班」。
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/promotion/preview` | 管理员 | 只读预览，返回各班计划：`action` = `promote`（升一档）/`graduate`（三年级＝毕业）/`skip`（空年级或序列外，附 `reason`），以及 `new_grade`、在读人数。查询参数 `school_id`：**超管必传，不传 → 400（不默认全平台）**；非超管传别校 → **403**（不是静默忽略入参） |
+| POST | `/promotion/execute` | 管理员 | 执行。body 推荐 `{"classes": [{"class_id": 1, "grade": "一年级"}]}`，`grade` 是**预览时看到的当前年级**；库里年级已变 ⇒ **409「班级年级已变化，请重新预览后再确认」**（这是挡住「连点两次确认、一年级→二年级→三年级」的唯一机制）。兼容旧式 `{"class_ids": [...]}`（无乐观校验）。**无可执行动作 → 409 且不 commit**（不留一条「成功」审计） |
+
+- 年级序列默认 `("一年级","二年级","三年级")`，可用 `settings.grade_sequence`（JSON 数组）覆盖；非法配置回落默认并 `logger.warning`。中职三年级＝**毕业**，不是升四年级。
+- 旧接口 `POST /api/settings/upgrade-grade` 保留，内部已改为调用同一 `promotion_service.auto_execute`（无预览，行为不再跨校）。
+
+### 数据库备份 / 恢复 `/api/admin/backups`（2026-11-24 新增，**仅平台超管**）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/backups` | 超管 | 文件列表 + 环境自检（`supported`/`database`/`dir`/`keep`/`max_rows`/`restore_confirm_token`） |
+| POST | `/backups` | 超管 | 立即备份，body 可省（`{"note": "..."}`）；返回 `name`/`size`/`size_text`/`tables`/`rows`/`pruned[]`（按 `BACKUP_KEEP` 清理的旧文件名） |
+| POST | `/backups/upload` | 超管 | multipart `file`。**只保存不执行**（恢复要另走 restore）；非 `.sql` → 400，空内容 → 400，超 `MAX_UPLOAD_SIZE` → 413 |
+| GET | `/backups/{name}/download` | 超管 | `application/octet-stream` 直接下载；文件名不合法 → 400，不存在 → 404 |
+| POST | `/backups/{name}/restore` | 超管 | body **必须** `{"confirm": "恢复"}`（手输汉字，不用布尔）；**不可回滚**，执行前自动备份当前库；锁等待超时（1205/1213）→ **409「数据库正被其他会话占用」**，并在 `detail` 里给出自动备份文件名 |
+| DELETE | `/backups/{name}` | 超管 | 删除备份文件（先删文件后写审计，见 REVIEW-2026-11-24 S-4） |
+
+> 🔴 **刻意不下放给校级管理员**：一次备份导出的是**全部学校**的数据（含 AI 凭证明文密文、所有成绩档案），给 `school_admin` 就等于跨租户泄露。
+> 备份目录为独立的 `settings.BACKUP_DIR`（**不在 `uploads/` 下**，否则会被 `/uploads` 静态路由对外下发），产物已在 `.gitignore` 中排除。
+> 实现为**纯 Python**（环境无 `mysqldump`/`mysql` 客户端），导出的仍是标准 SQL，可直接 `mysql < backup.sql` 恢复。
+
 ## 八、其他
 
 | 方法 | 路径 | 权限 | 说明 |
@@ -288,6 +318,68 @@
 > **额度双闸门**：**每生独立配额**（`ai_companion_per_student_daily_limit`，缺省 20，公平语义）与**平台池**（`ai_companion_daily_limit`，缺省 6000，成本语义）**叠加生效**，任一耗尽都 429；闸门顺序「先每生、后平台池」决定 429 文案（个人 vs 平台）。两层用**独立计数表、独立行锁**，互不阻塞、互不污染。额度**只增不减**（外呼失败不退还）。
 > 护栏为**引导式 + V1 启发式**（长代码块替换为引导话术），**属启发式、非保证**，命中率 / 误杀率须由抽检建立基线。
 > 关闭 `ai_companion_enabled` 时学伴链路**零外呼**（提问 403），学生端按钮隐藏（**非置灰**）。
+
+## 十一、在线测验 `/api/quizzes`（2026-11-24 新增，14 个 operation）
+
+三条硬口径先写在前面：
+
+1. **标准答案不下发**：学生侧试卷由 `_question_out(with_answer=False)` **白名单构造** —— `answer` / `analysis`
+   两个键根本不进返回体，不是「取回来再让前端 `v-if` 隐藏」。
+2. **判分权在服务端**：请求体里的 `score` / `is_correct` 一律无视。多选按**字母升序**比较（`DBA` 与 `ABD` 等价，
+   学生点选顺序无关），填空去全部空白 + 忽略大小写，标准答案可用 `||` 给多解。
+3. **限时不惩罚超时**：`duration_minutes` 只驱动前端倒计时，后端以 `end_at` 为硬闸；超时提交照收，
+   记 `duration_seconds` 与 `overtime` 供教师判断（网络抖动不该让半小时的卷子作废）。
+
+### 教师侧
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/quizzes` | 登录（学生亦可） | 列表，**按角色收窄**：学生＝本班 `published`/`closed`；教师＝本班（班主任∪科任）∪ 自己创建；管理员＝全校。筛选 `class_id`/`status`/`keyword`，分页 `page`/`page_size`。越权时返回**空列表**而非 403（不告诉对方「这个班存在」） |
+| POST | `/api/quizzes` | 教师+ | 组卷。校验：题目 1~200 道、每题分值 ≤100、选择题选项 ≥2 且答案必须引用存在的选项键、题号唯一 |
+| GET | `/api/quizzes/{id}` | 教师+ | 详情，**带标准答案与解析**。学生调用 → 403「学生请通过『开始作答』获取试卷」 |
+| PUT | `/api/quizzes/{id}` | 教师+ | 改卷。**发布后锁题 → 409**（改题会让历史作答指向另一道题，判分与统计无法自动修复） |
+| DELETE | `/api/quizzes/{id}` | 教师+ | 删卷（级联删题目/作答/答案）。已有学生作答 → 409，避免误删 |
+| POST | `/api/quizzes/{id}/publish` | 教师+ | 发布（`draft`→`published`），校验时间窗口与及格分 |
+| POST | `/api/quizzes/{id}/close` | 教师+ | 截止（→`closed`） |
+| GET | `/api/quizzes/{id}/attempts` | 教师+ | 交卷列表 + 未交名单 + 汇总 |
+| GET | `/api/quizzes/{id}/attempts/{attempt_id}` | 教师+ | 单份答卷详情（判分弹窗用）。**始终带标准答案**，不受 `show_result` 影响；每题带 `manual: true/false` |
+| POST | `/api/quizzes/{id}/attempts/{attempt_id}/grade` | 教师+ | 主观题人工判分。先归零全部主观题再按 payload 覆盖（否则「改低分」不生效），分数钳位 `[0, 该题满分]`；对客观题判分 → 400 |
+| GET | `/api/quizzes/{id}/stats` | 教师+ | 分数分布（**先换算百分制**再套五段，否则满分 20 分的卷整班不及格）、逐题正确率、主客观分离 |
+
+### 学生侧
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/api/quizzes/{id}/start` | 学生 | 开始/继续作答，**幂等**：已有 `in_progress` 记录直接返回同一 `attempt`（刷新页面不重置计时）；已交卷 → 409；`saved_answers` 带回已答内容 |
+| POST | `/api/quizzes/{id}/submit` | 学生 | 交卷，服务端**重算**全部客观题得分；重复交卷 → 409 |
+| GET | `/api/quizzes/{id}/result` | 学生 | 我的成绩与逐题明细。`show_result=false` 且主观题未判完时只回「已交卷」，不给分也不给答案 |
+
+### 请求体示例
+
+```json
+// 组卷 / 改卷（PUT 同结构，questions 全量替换）
+{
+  "title": "TCP/IP 单元测验", "class_id": 1, "status": "draft",
+  "duration_minutes": 30,
+  "start_at": "2026-11-25T08:00:00", "end_at": "2026-11-25T22:00:00",
+  "pass_score": 60, "show_result": true,
+  "questions": [
+    {"qtype": "single",   "content": "…", "options": [{"key": "A", "text": "…"}, {"key": "B", "text": "…"}], "answer": "A", "score": 5},
+    {"qtype": "multiple", "content": "…", "options": [ … ], "answer": "ACD", "score": 10},
+    {"qtype": "fill",     "content": "…", "answer": "TCP||传输控制协议", "score": 5},
+    {"qtype": "short",    "content": "…", "answer": "参考要点…", "analysis": "评分说明…", "score": 15}
+  ]
+}
+
+// 交卷
+{"answers": [{"question_id": 1, "answer": "A"}], "duration_seconds": 620}
+```
+
+⚠️ `start_at` / `end_at` 必须是 **`YYYY-MM-DDTHH:mm:ss`（无时区）**。前端若直接传 `Date` 对象，axios 会序列化成
+带 `Z` 的 UTC 串，后端去掉 tzinfo 后**整体偏 8 小时** —— 组卷页因此手工拼字符串。
+
+> 本次新增的 22 个 operation（测验 14 + 升班 2 + 备份 6）**均未声明 `response_model`**，字段以本文档为准，
+> 与 SMP-50 的渐进口径一致（当前 185 个 operation 中仅 13 个有 `response_model`）。
 
 ## 统一约定
 

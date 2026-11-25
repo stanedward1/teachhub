@@ -26,6 +26,7 @@ from app.models.classlog import (
     Performance,
     StudentComment,
 )
+from app.models.quiz import Quiz, QuizQuestion, QuizAttempt, QuizAnswer
 from app.models.operation_log import OperationLog
 from app.models.refresh_token import RefreshToken
 from app.models.ai import AiCredential, AiGradingResult, AiUsageDaily, AiUsageDailySchool
@@ -70,6 +71,10 @@ __all__ = [
     "ReturnRecord",
     "Performance",
     "StudentComment",
+    "Quiz",
+    "QuizQuestion",
+    "QuizAttempt",
+    "QuizAnswer",
     "OperationLog",
     "RefreshToken",
     "AiCredential",

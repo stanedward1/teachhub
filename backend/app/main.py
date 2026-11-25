@@ -23,7 +23,20 @@ from app.logging_config import (
     setup_logging,
 )
 from app.observability import render_metrics, request_logging_middleware
-from app.routers import admin, attendance, auth, classlog, homework, meta, mobile, students, uploads, workbench
+from app.routers import (
+    admin,
+    attendance,
+    auth,
+    backups,
+    classlog,
+    homework,
+    meta,
+    mobile,
+    quizzes,
+    students,
+    uploads,
+    workbench,
+)
 from app.security import decode_token
 from app.tenant import reset_tenant, set_tenant  # 导入即注册 ORM 租户隔离事件
 from app.upload_serving import SafeUploadsStaticFiles
@@ -365,6 +378,7 @@ app.mount("/uploads", SafeUploadsStaticFiles(directory=settings.UPLOAD_DIR), nam
 app.include_router(auth.router)
 app.include_router(meta.router)
 app.include_router(homework.router)
+app.include_router(quizzes.router)
 app.include_router(students.router)
 app.include_router(mobile.router)
 app.include_router(attendance.router)
@@ -372,6 +386,7 @@ app.include_router(workbench.router)
 app.include_router(classlog.router)
 app.include_router(admin.router)
 app.include_router(uploads.router)
+app.include_router(backups.router)
 
 # 🔴 这里**不再**执行 run_migrations() / _setup_file_logging() / 启动对账。
 # 三者已迁到本文件上方的 `lifespan`（FA-01）：import 期没有任何"结束"钩子，

@@ -123,7 +123,8 @@ python -m pytest tests/ -v
 - 确保「迁移链」与「模型 schema」保持一致，避免依赖 `create_all` 兜底而遗漏加列
 - **多租户约束调整**：改唯一约束（如 `settings.key` 全局唯一 → `(school_id, key)` 校内唯一）时，SQLite 不支持 `DROP CONSTRAINT`，需在迁移中**重建表**（新建→拷贝→删除→重命名），参考 `f1a2b3c4d5e6_settings_school_key_unique.py`；MySQL/PostgreSQL 可直接 `drop_constraint` + `create_unique_constraint`。
 - **手动改库须同步 `alembic_version`**：`main.py` 启动自动 `upgrade head`，若先用 SQL 手动改了库再触发迁移会重复执行报错（如 DROP INDEX 1091）。手动改库后需 `UPDATE alembic_version SET version_num='<rev>'` 到对应 revision。
-- **外键删除规则分层**（2026-11-03 实测 `Base.metadata` 逐列统计，合计 **83 个外键**）：**22 个显式 `ondelete="CASCADE"`**（纯从属关系：作业链、AI 学伴链、学生业务链，另含 `refresh_tokens.user_id`）；**2 个显式 `SET NULL`**（`refresh_tokens.school_id`、`users.student_id`）；其余 **58 个未显式设置** `ondelete`（`teacher_id` / `created_by` / `school_id` / `class_id` 等，依赖 InnoDB 默认行为，**语义等价 RESTRICT**）；另有 **1 个显式 `ondelete="RESTRICT"`**（`users.class_id` → `classrooms.id`）。完整清单见 `docs/ARCHITECTURE.md` §5 与 `docs/ER-DIAGRAM.md`。应用层 `cleanup.py` 的 `purge_student_data`/`purge_user_data` 按「叶子→根」拓扑倒序删除作双保险，与 CASCADE 兼容。
+- **新增表必须同步三处**（2026-11-24 补）：① Alembic 迁移（含 `downgrade`）② `docs/ER-DIAGRAM.md` 表清单 + `docs/ARCHITECTURE.md` §5.1 表数 ③ `backend/clean_data.sql` 的 `DELETE FROM` 列表（**子表在前**）。第 ③ 处最容易漏：该脚本头写着「清空所有业务数据…无孤儿数据残留」，漏一张表就等于给它留了一批指向已删学生的孤儿行（在线测验的 4 张表就曾漏掉）。
+- **外键删除规则分层**（2026-11-24 实测 `Base.metadata` 逐列统计，合计 **95 个外键**）：**27 个显式 `ondelete="CASCADE"`**（纯从属关系：作业链、AI 学伴链、在线测验链、学生业务链，另含 `refresh_tokens.user_id`）；**2 个显式 `SET NULL`**（`refresh_tokens.school_id`、`users.student_id`）；其余 **65 个未显式设置** `ondelete`（`teacher_id` / `created_by` / `school_id` / `class_id` 等，依赖 InnoDB 默认行为，**语义等价 RESTRICT**）；另有 **1 个显式 `ondelete="RESTRICT"`**（`users.class_id` → `classrooms.id`）。完整清单见 `docs/ARCHITECTURE.md` §5 与 `docs/ER-DIAGRAM.md`。应用层 `cleanup.py` 的 `purge_student_data`/`purge_user_data` 按「叶子→根」拓扑倒序删除作双保险，与 CASCADE 兼容。
 - **🔴 与 `created_at` 比时间必须用数据库时钟**：本项目时间戳统一由 `server_default=func.now()` 生成（SQLite 为 **UTC**、MySQL 为**库本地时区**），而 Python 的 `date.today()` 取的是**进程本地日期**。两者的时区基准不保证一致（例如 SQLite 下本地 03:20 属于 UTC 前一天），用 `created_at >= 本地今日零点` 会把当天记录整片过滤掉 —— AI 批改的每日限额就曾因此**恒为 0、永不触发**。正确写法是让数据库自己算边界，如 `func.date(Col.created_at) == func.current_date()`（参考 `services/ai_grading.py::today_call_count`）。历史数据 `admin_service.py` 的周统计也有 `date.today()`，改动涉及跨日统计时需一并核对。
 
 ### 3.5 工具函数与辅助
@@ -144,6 +145,23 @@ python -m pytest tests/ -v
 ### 3.7 审计日志
 
 - 关键写操作调用 `audit(db, user, action, target, detail, class_id=None, student_id=None)` 记录。
+- 🔴 **`audit()` 不 commit，位置决定成败**：`get_db()` 的收尾只有 `db.close()`，所以
+  **写在 `db.commit()` 之后的审计行会被随事务一起丢弃**（`close()` 等价 rollback），而接口照常返回 200。
+  正确写法只有两种：
+  ```python
+  # A（推荐）：业务 flush 拿到 id → audit → 一次 commit，业务与审计同生共死
+  db.flush()
+  audit(db, user, "create_quiz", target=..., class_id=...)
+  db.commit()
+
+  # B：audit 之后补一次 commit
+  db.commit()
+  audit(db, user, "submit_quiz", target=..., class_id=...)
+  db.commit()
+  ```
+  **实证**（2026-11-24，SQLite 内存库带对照组）：「commit 后 audit、不再 commit」该条审计落库 **0 行**；
+  对照「audit 后补 commit」落库 **1 行**。同轮扫描全仓 90 处 `audit()`，此写法曾有 **7 处**
+  （全在 `quiz_service.py`，见 `docs/REVIEW-2026-11-24-CODEREVIEW.md` B-1）。
 - **学生相关操作必须传 `student_id`**（函数自动解析班级），**班级相关操作必须传 `class_id`**，用于班主任按班级查看审计日志；账号/系统级操作无需传。
 - 审计日志存储在 `operation_logs` 表。
 - 查看权限分级：管理员全部、班主任自己班级、科任老师不可见（由 `admin._visible_audit_class_ids` 控制）。
@@ -346,6 +364,8 @@ docs: 补充架构设计文档
 - [ ] 代码可无报错运行（后端 `pytest`，前端 `npm run build`）
 - [ ] 无硬编码密钥、密码
 - [ ] 涉及数据库的改动已新增 Alembic 迁移（`backend/alembic/versions/`）
+- [ ] 新增表已同步 `docs/ER-DIAGRAM.md` / `docs/ARCHITECTURE.md` 的表数，以及 `backend/clean_data.sql` 的删除列表
+- [ ] 新增写操作已调用 `audit()`，且**在 `commit()` 之前**（或之后补一次 commit）—— 否则审计会静默丢弃
 - [ ] 新增接口已挂权限依赖
 - [ ] 新增前端页面已在路由中注册
 
