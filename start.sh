@@ -46,6 +46,32 @@ gen_secret() {
   fi
 }
 
+# ---------- 弱熵检测（R13-① 配套） ----------
+# 🔴 黑名单不能只做**精确匹配**：「公开串 + 40 个 0」就能绕过（2026-11-26 实测绕过路径）。
+# 改为三重判据：①包含公开串 ②最长连续重复字符 ③唯一字符数下限。
+# 随机 64 位 hex 串的最长连续重复几乎必然 <8、唯一字符 12~16；而「公开串+40 个 0」
+# 最长重复 = 40，必中。三条判据对正常随机密钥零误伤。
+max_char_run() {
+  # 最长连续相同字符长度（用于识破「真串 + 大片填充」的绕过形态）
+  local s="$1" i len max=0 cur=1
+  len=${#s}
+  for ((i=1; i<len; i++)); do
+    if [ "${s:i:1}" = "${s:i-1:1}" ]; then
+      cur=$((cur+1))
+    else
+      [ "$cur" -gt "$max" ] && max=$cur
+      cur=1
+    fi
+  done
+  [ "$cur" -gt "$max" ] && max=$cur
+  echo "$max"
+}
+
+unique_char_count() {
+  # 唯一字符数（识破「aaaa…」这类高重复、无公开串特征的弱口令）
+  printf '%s' "$1" | fold -w1 | sort -u | wc -l
+}
+
 # ---------- 路径配置 ----------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND_DIR="$SCRIPT_DIR/backend"
@@ -245,7 +271,10 @@ EOF
     chmod 600 "$ENV_FILE" 2>/dev/null || true
     info ".env 已生成（SECRET_KEY / AI_CREDENTIAL_KEY 均为随机生成，未入库、勿提交）"
   else
-    DATABASE_URL_VALUE="$(grep -E '^DATABASE_URL=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '[:space:]')"
+    # 🔴 R13-③：取**最后一行**（tail -1）。python-dotenv 读取 .env 时是「后者覆盖」，
+    # 此前用 head -1（先者胜）与运行时语义相反 —— 同名键出现两次时，preflight 校验的
+    # 是第一处、真正生效的却是第二处，校验形同虚设。
+    DATABASE_URL_VALUE="$(grep -E '^DATABASE_URL=' "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d '[:space:]')"
     info "使用已有 .env 配置（DATABASE_URL=$DATABASE_URL_VALUE）"
   fi
   export DATABASE_URL="$DATABASE_URL_VALUE"
@@ -464,8 +493,9 @@ preflight_prod_env() {
     exit 1
   fi
 
-  env_val="$(grep -E '^ENV=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]' || true)"
-  secret="$(grep -E '^SECRET_KEY=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]' || true)"
+  # 🔴 R13-③：tail -1 取最后一行（与 python-dotenv「后者覆盖」语义一致，见 setup_backend）
+  env_val="$(grep -E '^ENV=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '[:space:]' || true)"
+  secret="$(grep -E '^SECRET_KEY=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '[:space:]' || true)"
   secret_len="${#secret}"
 
   if [ -z "$secret" ]; then
@@ -474,9 +504,15 @@ preflight_prod_env() {
     exit 1
   fi
 
-  case "$secret" in
-    "teachhub-dev-secret-key"|"teachhub-dev-secret-key-2026")
-      error "SECRET_KEY 是随仓库公开的字面量，等同于「密钥已泄露」，拒绝以生产模式启动。"
+  # 🔴 R13-①：黑名单用**包含**匹配（原 case 精确匹配可被「公开串+40 个 0」绕过），
+  # 并叠加弱熵检测 —— 与 config.py 的 _secret_weakness_reason() 同一套判据。
+  # 🔴 R13-① 补遗（2026-11-27 复扫）：case 必须先**小写化**再匹配 —— bash 的 case
+  # 是大小写敏感的，而 config.py 是 lower() 后包含匹配；混合大小写的公开串
+  # （如 TeachHub-Dev-Secret-Key…）会「preflight 放行、pydantic 启动时才拒」，
+  # 两边口径不一致（R13-③ 同族问题：校验脚本与运行时各说各话）。
+  case "${secret,,}" in
+    *teachhub-dev-secret-key*)
+      error "SECRET_KEY 包含随仓库公开的字面量，等同于「密钥已泄露」，拒绝以生产模式启动。"
       error "  风险：任何读过仓库的人都能伪造任意身份的 JWT（含平台超管），"
       error "        并能据此派生出 Fernet 主密钥、离线解密库内的 AI API Key 明文。"
       error "  修复：python3 scripts/rotate_secrets.py"
@@ -484,6 +520,18 @@ preflight_prod_env() {
       exit 1
       ;;
   esac
+
+  if [ "$(max_char_run "$secret")" -ge 8 ]; then
+    error "SECRET_KEY 含大片重复字符（疑似「真串+填充」的绕过形态），拒绝以生产模式启动。"
+    error "  修复：python3 scripts/rotate_secrets.py"
+    exit 1
+  fi
+
+  if [ "$(unique_char_count "$secret")" -lt 10 ]; then
+    error "SECRET_KEY 字符种类过少（熵不足），拒绝以生产模式启动。"
+    error "  修复：python3 scripts/rotate_secrets.py"
+    exit 1
+  fi
 
   if [ "$secret_len" -lt 32 ]; then
     error "SECRET_KEY 长度只有 ${secret_len} 位（生产要求 >=32 位），拒绝启动。"

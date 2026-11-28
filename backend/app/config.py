@@ -29,10 +29,37 @@ _DEV_SECRET_KEY = "teachhub-dev-secret-key"
 # 因此它不只是「弱口令」，而是**已泄露的密钥**——任何环境都应拒绝，生产环境直接启动失败。
 # `_DEV_SECRET_KEY` 同样随仓库公开，一并列入（作为「值」黑名单，与它「开发兜底」的角色不冲突：
 # 兜底仍会生效，只是在生产环境会被拒绝、在开发环境会告警）。
-_LEAKED_SECRET_KEYS = frozenset({_DEV_SECRET_KEY, "teachhub-dev-secret-key-2026"})
+# 🔴 R13-①（2026-11-27）：从 frozenset 精确匹配改为**标记串包含匹配** —— 精确匹配可被
+# 「公开串 + 40 个 0」绕过（实测：长度 ≥32 过长度关、lower() 后不在集合里过黑名单关）。
+_LEAKED_SECRET_MARKERS = ("teachhub-dev-secret-key",)
 
 # 生产环境 SECRET_KEY 的最小长度（32 字符 ≈ 128 bit 熵的最低门槛）
 _MIN_PROD_SECRET_KEY_LEN = 32
+
+
+def _secret_weakness_reason(raw: str) -> str | None:
+    """密钥泄露 / 弱熵检测，返回拒绝原因；``None`` = 通过。
+
+    🔴 与 ``start.sh::preflight_prod_env`` 保持**同一套判据**（三重）：
+    ① 包含公开串标记；② 最长连续重复字符 <8；③ 唯一字符数 ≥10。
+    随机 64 位 hex 串的最长连续重复几乎必然 <8、唯一字符 12~16 —— 三条判据对
+    正常随机密钥**零误伤**；而「公开串+40 个 0」的最长重复 = 40，必中。
+    两边只允许实现不同（bash / python），**不允许口径不同**。
+    """
+    low = raw.lower()
+    if any(marker in low for marker in _LEAKED_SECRET_MARKERS):
+        return "包含随仓库公开的字面量（等同于密钥已泄露）"
+    max_run = 1
+    cur = 1
+    for i in range(1, len(raw)):
+        cur = cur + 1 if raw[i] == raw[i - 1] else 1
+        if cur > max_run:
+            max_run = cur
+    if max_run >= 8:
+        return "含大片重复字符（疑似「真串+填充」的绕过形态）"
+    if len(set(raw)) < 10:
+        return "字符种类过少（熵不足）"
+    return None
 
 # 学生积分初始基础分（每个学生默认 100 分，加减分在此基础上累加）
 BASE_POINTS = 100
@@ -269,28 +296,29 @@ class Settings(BaseSettings):
         """生产环境安全校验：必须显式设置强随机 SECRET_KEY，否则启动失败。
 
         三层判据（任一命中即失败）：
-        1. 为空或等于开发兜底值 ``_DEV_SECRET_KEY``；
-        2. 命中 ``_LEAKED_SECRET_KEYS``（随仓库公开过的字面量，等同于已泄露密钥）；
-        3. 长度不足 ``_MIN_PROD_SECRET_KEY_LEN``。
+        1. 命中 ``_secret_weakness_reason``（含公开串标记 / 最长连续重复 ≥8 / 唯一字符 <10，
+           「为空」与「等于开发兜底值」分别被第 3 层长度关与判据①覆盖）；
+        2. 长度不足 ``_MIN_PROD_SECRET_KEY_LEN``。
 
-        非生产环境只对第 2 层告警不阻断 —— 开发机用公开串跑起来不影响功能，但必须
+        非生产环境只对判据 1 告警不阻断 —— 开发机用公开串跑起来不影响功能，但必须
         让人看见「你正在用一把公开密钥」，否则问题会被一路带到生产。
         """
         raw = (self.SECRET_KEY or "").strip()
-        # 大小写归一再比对：`TeachHub-Dev-Secret-Key-2026` 虽然作为密钥并不等价，
-        # 但显然是同一类弱口令，一并拒绝比放行更安全。
-        leaked = raw.lower() in _LEAKED_SECRET_KEYS or raw == _DEV_SECRET_KEY
+        # 🔴 R13-①：弱熵/泄露检测改为三重判据（见 _secret_weakness_reason），
+        # 原「lower() 后精确比对集合」可被「公开串+40 个 0」绕过。
+        weakness = _secret_weakness_reason(raw)
         is_prod = self.ENV == "production"
 
-        if leaked:
+        if weakness:
             if is_prod:
                 raise RuntimeError(
-                    "生产环境禁止使用随仓库公开的 SECRET_KEY（该值可用于伪造任意身份"
+                    f"生产环境 SECRET_KEY 不合格（{weakness}；该值可用于伪造任意身份"
                     "并解密库内 AI 凭证）。请用 `python scripts/rotate_secrets.py` 生成随机密钥。"
                 )
             logger.warning(
-                "SECRET_KEY 是随仓库公开的字面量，任何人都能据此伪造 JWT / 解密 AI 凭证。"
-                "仅限本地开发使用；上线前请执行 `python scripts/rotate_secrets.py` 换钥。"
+                "SECRET_KEY 不合格（%s），任何人都能据此伪造 JWT / 解密 AI 凭证。"
+                "仅限本地开发使用；上线前请执行 `python scripts/rotate_secrets.py` 换钥。",
+                weakness,
             )
 
         if is_prod:

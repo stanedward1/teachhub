@@ -1,4 +1,4 @@
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -6,6 +6,19 @@ from app.database import get_db
 from app.models import School, User
 from app.permissions import is_platform_admin
 from app.security import decode_token
+
+# 🔴 SEC-04（2026-11-27）：``must_change_password`` 必须有**服务端**闸门。
+# 此前 16 处全是写/回传、零处鉴权 —— 默认口令 ``123456`` 建号的账号，拿旧 token
+# 可以直接调任意业务接口（实测），前端的强制改密守卫只挡得住浏览器。
+# 白名单只保留**完成强制改密闭环**所需的自身接口；其余一律 403。
+# 与前端对齐：PC 路由守卫（router/index.js:341-356）与移动端（Login.vue:115）
+# 本来就只放改密页，本闸门堵的是「绕过前端直接 curl」的路径，两边语义一致。
+_MCP_ALLOWED_PREFIXES = (
+    "/api/auth/password",   # 改密（闭环本体；依赖 get_current_user，必须放行）
+    "/api/auth/logout",     # 登出（不依赖本依赖，列出仅为完整性）
+    "/api/auth/me",         # 自身状态
+    "/api/auth/avatar",     # 自身头像
+)
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -25,6 +38,7 @@ def _as_int(value, *, detail: str) -> int:
 
 
 def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
@@ -62,6 +76,12 @@ def get_current_user(
         school = db.get(School, user.school_id)
         if school is None or school.status != "active":
             raise HTTPException(status_code=403, detail="所属学校已停用，请联系平台管理员")
+
+    # 🔴 SEC-04：强制改密的服务端闸门（放最后 —— 前面的 401/403 语义优先级更高）。
+    # 用前缀匹配而不是精确匹配：/api/auth/password/xxx 这类不存在，但前缀集合本身就是
+    # 有限的字面量（无路径参数），不会出现 FA-02 那种字典无界增长的问题。
+    if user.must_change_password and not request.url.path.startswith(_MCP_ALLOWED_PREFIXES):
+        raise HTTPException(status_code=403, detail="首次登录请先修改密码，再进行其他操作")
     return user
 
 

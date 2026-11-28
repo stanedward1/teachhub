@@ -18,7 +18,9 @@ httpx==0.27.2
 cryptography>=42,<51
 # AI 批改：附件文本抽取
 python-docx==1.1.2
-pypdf==5.1.0
+# 🔴 pypdf ≥6.18.1：旧版有解析器绕过类安全修复（2026-11-27 升级，P0-A1）。
+# 项目只用 PdfReader / pages / extract_text() 三个长期稳定 API，大版本升级兼容面极小。
+pypdf>=6.18.1,<8
 # AI 批改：图片预处理（按内容嗅探格式 / 预缩放 / EXIF 摆正 / 透明通道保留），延迟导入，
 # Pillow 缺失时降级为「原始字节直送」，不阻塞批改。
 Pillow>=10.3,<13
