@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from app.audit import audit
 from app.database import get_db
 from app.deps import require_super_admin
+from app.schemas import BackupNoteIn, RestoreIn
 from app.services import backup_service
 
 router = APIRouter(prefix="/api/admin/backups", tags=["数据库备份"])
@@ -38,8 +39,13 @@ def list_backups(_=Depends(super_dep)):
 
 
 @router.post("")
-def create_backup(payload: dict | None = None, user=Depends(super_dep), db: Session = Depends(get_db)):
-    note = (payload or {}).get("note") or ""
+def create_backup(
+    payload: BackupNoteIn | None = None,
+    user=Depends(super_dep),
+    db: Session = Depends(get_db),
+):
+    """立即备份。body 可省略；给了 ``note`` 就截断到 200 字一并记录。"""
+    note = (payload.note if payload else "") or ""
     return backup_service.create_backup(db, user, note=str(note)[:200])
 
 
@@ -49,9 +55,12 @@ def upload_backup(
     user=Depends(super_dep),
     db: Session = Depends(get_db),
 ):
-    """上传一份 .sql 到备份目录。**只保存、不执行**，恢复要走 restore。"""
-    data = file.file.read()
-    item = backup_service.save_uploaded_backup(data, file.filename or "")
+    """上传一份 .sql 到备份目录。**只保存、不执行**，恢复要走 restore。
+
+    🔴 走 service 的**流式**接收（R-4）：先 ``file.file.read()`` 再判大小，等于让
+    任意大的 body 先占满内存、413 永远发不出去。
+    """
+    item = backup_service.receive_uploaded_backup(file.file, file.filename or "")
     audit(db, user, "upload_backup", target=f"数据库备份-{item['name']}",
           detail=item["size_text"])
     db.commit()
@@ -67,10 +76,14 @@ def download_backup(name: str, _=Depends(super_dep)):
 
 @router.post("/{name}/restore")
 def restore_backup(
-    name: str, payload: dict, user=Depends(super_dep), db: Session = Depends(get_db)
+    name: str, payload: RestoreIn, user=Depends(super_dep), db: Session = Depends(get_db)
 ):
-    """恢复整个数据库。body 必须含 ``{"confirm": "恢复"}``（不可回滚操作）。"""
-    return backup_service.restore_backup(db, name, user, (payload or {}).get("confirm") or "")
+    """恢复整个数据库。body 必须含 ``{"confirm": "恢复"}``（不可回滚操作）。
+
+    返回体里的 ``schema_warning`` 非空时，前端必须显著提示 —— 说明备份的 schema
+    版本与当前代码不一致，恢复后要立刻跑迁移（R-3）。
+    """
+    return backup_service.restore_backup(db, name, user, payload.confirm)
 
 
 @router.delete("/{name}")

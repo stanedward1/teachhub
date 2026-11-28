@@ -125,22 +125,27 @@ def audit(db: Session, user, action: str, target: str = "", detail: str = "", cl
 
     class_id：班级/学生相关操作传入关联班级，用于班主任按班级查看审计日志；
     student_id：学生相关操作可传学生 id，函数内部自动解析其所属班级。
+
+    Returns:
+        刚 ``add`` 进会话的 ``OperationLog`` 对象（未提交）。绝大多数调用方忽略它；
+        少数需要「先写审计、后续步骤失败时撤回」的场景（如
+        ``backup_service.delete_backup`` 删文件失败）会用它。
     """
     if class_id is None and student_id is not None:
         s = db.get(Student, student_id)
         class_id = s.class_id if s else None
-    db.add(
-        OperationLog(
-            user_id=user.id if user else None,
-            username=user.username if user else None,
-            role=user.role if user else None,
-            school_id=getattr(user, "school_id", None),  # 租户归属（平台超管为 None）
-            action=action,
-            target=target,
-            detail=detail,
-            class_id=class_id,
-        )
+    log = OperationLog(
+        user_id=user.id if user else None,
+        username=user.username if user else None,
+        role=user.role if user else None,
+        school_id=getattr(user, "school_id", None),  # 租户归属（平台超管为 None）
+        action=action,
+        target=target,
+        detail=detail,
+        class_id=class_id,
     )
+    db.add(log)
+    return log
 
 
 def student_name(db: Session, student_id) -> str:

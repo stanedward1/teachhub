@@ -32,6 +32,7 @@ import logging
 import os
 import re
 from datetime import datetime
+from pathlib import Path
 
 import pymysql
 from fastapi import HTTPException
@@ -53,6 +54,8 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,120}\.sql$")
 RESTORE_CONFIRM_TOKEN = "恢复"
 # 导出时每条 INSERT 打包的行数：太大容易撞 max_allowed_packet，太小则语句数暴涨
 _INSERT_BATCH = 500
+# 上传接收的分块大小（R-4）：必须**边读边判**，不能 `read()` 全量再比大小
+_UPLOAD_CHUNK = 1 << 20
 
 
 # ---------------- 连接参数 ----------------
@@ -239,6 +242,89 @@ def split_sql(text: str) -> list[str]:
     return statements
 
 
+# ---------------- schema 版本校验（恢复前） ----------------
+
+def dump_alembic_versions(statements: list[str]) -> set[str]:
+    """从 dump 的语句里抽出 ``alembic_version`` 被写入的版本号。
+
+    导出形态固定为::
+
+        DROP TABLE IF EXISTS `alembic_version`;
+        CREATE TABLE `alembic_version` (...);
+        INSERT INTO `alembic_version` (`version_num`) VALUES ('b8c9d0e1f2a3');
+
+    只认 ``INSERT``：``CREATE TABLE`` 里也有表名，误把 DDL 当版本会得出空集。
+    """
+    versions: set[str] = set()
+    for statement in statements:
+        if "alembic_version" not in statement:
+            continue
+        if not statement.lstrip().upper().startswith("INSERT"):
+            continue
+        match = re.search(r"VALUES\s*\((.*)\)\s*$", statement, re.S | re.I)
+        if not match:
+            continue
+        versions.update(re.findall(r"'([^']*)'", match.group(1)))
+    return {v for v in versions if v}
+
+
+def _migration_chain() -> tuple[set[str], set[str]] | None:
+    """读当前代码的 ``(heads, 全部 revision)``；读不到返回 ``None``（不阻断恢复）。"""
+    try:
+        from alembic.config import Config as AlembicConfig
+        from alembic.script import ScriptDirectory
+
+        # __file__ = <backend>/app/services/backup_service.py ⇒ parents[2] = <backend>
+        backend_dir = Path(__file__).resolve().parents[2]
+        script = ScriptDirectory.from_config(AlembicConfig(str(backend_dir / "alembic.ini")))
+        heads = set(script.get_heads())
+        known = {rev.revision for rev in script.walk_revisions()}
+        return heads, known
+    except Exception:  # noqa: BLE001 - 校验是「加分项」，读不到不该让恢复失败
+        logger.warning("无法读取 alembic 迁移链，跳过 schema 版本校验", exc_info=True)
+        return None
+
+
+def check_schema_version(dump_versions: set[str]) -> str | None:
+    """恢复前比对备份的 schema 版本与当前代码（R-3）。
+
+    恢复是**运行中**发生的，不会触发启动迁移。若恢复的是旧版本备份，恢复完成那一刻
+    库里就少了后续迁移加的表/列，此后每个请求都打在错误 schema 上 —— 表现为
+    「恢复成功，然后全站 500」，是最难现场的一类故障。
+
+    Returns:
+        ``None`` = 版本一致；否则返回需要原样带回前端的警告文案。
+
+    Raises:
+        HTTPException 400: 备份的版本不在当前迁移链里（比代码还新 / 来自别的分支）——
+            这种备份用当前代码恢复出来必然对不上，直接拒绝好过让它半路失败。
+    """
+    info = _migration_chain()
+    if info is None or not dump_versions:
+        return (
+            "无法校验备份的 schema 版本（备份里没有 alembic_version 记录，或迁移链不可读）；"
+            "恢复后请确认服务正常"
+        )
+    heads, known = info
+    if dump_versions == heads:
+        return None
+    unknown = dump_versions - known
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"备份的 schema 版本「{'、'.join(sorted(unknown))}」不在当前迁移链里，"
+                f"不能直接用当前代码恢复（当前 head：{'、'.join(sorted(heads))}）。"
+                "请先切到对应版本的代码再恢复。"
+            ),
+        )
+    return (
+        f"备份的 schema 版本是「{'、'.join(sorted(dump_versions))}」，"
+        f"当前代码是「{'、'.join(sorted(heads))}」。恢复后请立即执行 "
+        "`python -m alembic upgrade head`，否则缺失的表/列会让相关接口直接 500。"
+    )
+
+
 # ---------------- 文件管理 ----------------
 
 def _safe_name(name: str) -> str:
@@ -392,11 +478,10 @@ def read_backup(name: str) -> tuple[str, str]:
 
 
 def save_uploaded_backup(data: bytes, filename: str) -> dict:
-    """把用户上传的 ``.sql`` 存进备份目录（随后可在列表里恢复）。
+    """把**已读完的** ``.sql`` 字节写进备份目录（供内部/测试复用）。
 
-    只做「存」不做「恢复」：上传与恢复分成两步，用户能先在列表里确认文件名与大小
-    再动手。上传后**不自动执行**，避免「选错文件立刻把库冲掉」。
-    审计由 router 带着 session 写（本函数不碰库，便于在无 session 场景复用）。
+    对外上传入口请用 :func:`receive_uploaded_backup` —— 它先分块读、边读边判大小。
+    本函数仍保留长度校验，是为「非 HTTP 调用方」兜底。
     """
     if not data:
         raise HTTPException(status_code=400, detail="上传内容为空")
@@ -421,14 +506,73 @@ def save_uploaded_backup(data: bytes, filename: str) -> dict:
     }
 
 
+def receive_uploaded_backup(stream, filename: str) -> dict:
+    """**分块限额读取**上传的 ``.sql``，返回落盘后的文件条目。
+
+    🔴 必须分块读（R-4）：``file.file.read()`` 会把整个请求体先读进内存，而
+    ``MAX_UPLOAD_SIZE``（20MB）的 413 是在内存已被占满**之后**才触发的 —— 一个 2GB 的
+    body 足以先把进程打爆，413 永远发不出去。与 SEC4-03（全局无请求体上限）同一失效模式，
+    也和 ``zip_expansion_reason`` 的「先判后读」相反。这里边读边累计，超限立刻放弃。
+
+    ⚠️ **注意本函数不是流式落盘**：分块只用于「限额」，通过校验后仍会 ``b"".join()``
+    再交给 :func:`save_uploaded_backup`，因此峰值内存约为 2×上限。这样做是因为
+    「先挡住 2GB body」才是 R-4 要解决的问题，20MB 量级的双份拷贝不值得再引入一套
+    分块写文件 + 失败清理的代码。真流式（边读边写、超限即删）留给 R-2 一起做。
+    """
+    limit = settings.MAX_UPLOAD_SIZE
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = stream.read(_UPLOAD_CHUNK)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(
+                status_code=413, detail=f"备份文件超过 {limit / 1024 / 1024:g}MB 上限"
+            )
+        chunks.append(chunk)
+    return save_uploaded_backup(b"".join(chunks), filename)
+
+
 def delete_backup(db: Session, name: str, user) -> dict:
+    """删除一份备份文件。
+
+    🔴 顺序是硬要求：**先 audit + commit，再 ``os.remove``**（S-4；同 RBT-71 系列）。
+    反过来的写法（先删文件、后提交审计）一旦 commit 失败，就变成「文件没了、审计也没留」，
+    连「谁删的」都查不出来。事务能回滚，``os.remove()`` 不能。
+
+    🔴 但「先提交」会把删除失败的后果留给调用方，所以 ``os.remove`` 失败必须**分流**：
+    - ``FileNotFoundError``：文件已被别处删掉，删除的*结果*已经达成 → 照常成功，
+      审计成立，返回 ``removed: False``。
+    - 其他 ``OSError``（Windows 上是占用/只读导致的 ``PermissionError``）：**文件还在**。
+      此时绝不能返回成功，否则前端提示「已删除」而列表里文件还在（本项目的头号缺陷型）。
+      处理方式是**撤回刚提交的审计行**再抛 409，让「审计记录」与「文件实际状态」一致。
+    """
     full = _safe_name(name)
     if not os.path.isfile(full):
         raise HTTPException(status_code=404, detail="备份文件不存在")
-    os.remove(full)
-    audit(db, user, "delete_backup", target=f"数据库备份-{name}")
+    log = audit(db, user, "delete_backup", target=f"数据库备份-{name}")
     db.commit()
-    return {"ok": True, "name": name}
+    try:
+        os.remove(full)
+    except FileNotFoundError:
+        # 并发下被别人先删了：结果与预期一致，不回滚审计。
+        return {"ok": True, "name": name, "removed": False}
+    except OSError:
+        logger.warning("删除备份文件失败，文件仍在：%s", name, exc_info=True)
+        try:
+            db.delete(log)
+            db.commit()
+        except Exception:
+            # 撤回失败只能留在日志里：此时审计会显示「已删除」而文件还在，
+            # 需要人工核实（日志是本函数的最后一道线索）。
+            logger.exception("撤回删除审计失败，审计与文件状态可能不一致：%s", name)
+        raise HTTPException(
+            status_code=409,
+            detail="删除备份文件失败，文件可能正被占用，请稍后重试",
+        )
+    return {"ok": True, "name": name, "removed": True}
 
 
 def restore_backup(db: Session, name: str, user, confirm: str) -> dict:
@@ -459,6 +603,10 @@ def restore_backup(db: Session, name: str, user, confirm: str) -> dict:
     statements = split_sql(text)
     if not statements:
         raise HTTPException(status_code=400, detail="备份文件里没有可执行的 SQL 语句")
+
+    # 🔴 schema 版本校验放在这里（R-3）：早于「自动备份」与任何 DROP，不合规直接 400，
+    # 库里不会留下任何已改动的状态。版本落后则放行但带警告（用户可能是刻意回退）。
+    schema_warning = check_schema_version(dump_alembic_versions(statements))
 
     # 🔴 顺序是硬要求：**先拍快照，再 rollback**。
     # rollback 会让 ORM 对象全部过期，之后再读 ``user.username`` 会触发一次 SELECT，
@@ -543,6 +691,7 @@ def restore_backup(db: Session, name: str, user, confirm: str) -> dict:
         "restored_from": name,
         "executed": executed,
         "auto_backup": auto["name"],
+        "schema_warning": schema_warning,
         "message": f"已从「{name}」恢复 {executed} 条语句；恢复前的数据已备份为「{auto['name']}」",
     }
 
