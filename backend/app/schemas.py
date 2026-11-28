@@ -5,6 +5,30 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.constants import SCORE_MAX, SCORE_MIN
 
 
+def _reject_bool(value, message: str = "必须是数字"):
+    """`True/False` 不是数字：在类型转换**之前**拦下（⇒ 422）。
+
+    🔴 Pydantic v2 lax 模式会把 `True`/`False` 强转成 `1`/`0`（`bool` 是 `int` 子类），
+    等到了 service 层再做 `isinstance(v, bool)` 已经晚了 —— 「bool 冒充数值」必须在
+    `mode="before"` 阶段拦下。handler 内的 `isinstance` 检查仍要保留，作为 service 被
+    直接调用时的防线。
+
+    ⚠️ ``message`` 只对日志与开发可见：``main.py`` 的 ``RequestValidationError`` 处理器
+    会把所有字段错误改写成「参数校验失败：<字段名>」，到不了前端。想让用户看到具体原因，
+    校验与文案都得留在 service 层（见 ``backup_service.restore_backup`` 的 ``confirm``）。
+
+    Args:
+        value: 待校验的原始输入。
+        message: 拒绝时的说明，用于区分不同字段（默认通用文案）。
+
+    Returns:
+        原样返回（不是 bool 时）。
+    """
+    if isinstance(value, bool):
+        raise ValueError(message)
+    return value
+
+
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, description="教师=用户名，学生=姓名")
     password: str = Field(..., min_length=1, description="密码")
@@ -181,16 +205,8 @@ class SchoolAiSetting(BaseModel):
     @field_validator("grading_daily_limit", "companion_daily_limit", mode="before")
     @classmethod
     def _reject_bool_for_limits(cls, v):
-        """在类型转换**之前**拒绝 bool（⇒ 422）。
-
-        🔴 Pydantic v2 lax 模式会把 `True`/`False` 强转成 `1`/`0`（`bool` 是 `int`
-        子类），handler 层的 `isinstance(v, bool)` 检查将永远看不到 bool ——
-        「bool 冒充数值」必须在进入类型转换前拦下（铁律 #3 的数值判定前移到
-        schema 的 before 阶段；handler 内的检查保留作为 service 直调的防线）。
-        """
-        if isinstance(v, bool):
-            raise ValueError("每日调用次数上限不能是布尔值，请传非负整数")
-        return v
+        """在类型转换**之前**拒绝 bool（⇒ 422）；实现见模块级 :func:`_reject_bool`。"""
+        return _reject_bool(v, "每日调用次数上限不能是布尔值，请传非负整数")
 
 
 class AiCompanionAsk(BaseModel):
@@ -684,4 +700,125 @@ class RefreshRequest(BaseModel):
     """
 
     refresh_token: str
+
+
+# ============ 在线测验请求体（R-6，2026-11-26） ============
+# 背景：这批接口原先一律 `payload: dict`，OpenAPI 里请求体是 `{}`（前端无从对照），
+# 类型错误要到 service 才报，`isinstance(x, bool)` 这类坑还得每个字段重写一遍。
+#
+# 分工：**schema 只做类型层**；业务规则（选项 key 唯一、答案必须落在选项内、分值钳位、
+# 及格分不超满分）继续由 service 判定，两者的报错文案不重叠。
+#
+# 两条刻意为之的写法：
+# 1. 所有字段都有默认值且**不加 ge/le** —— 与项目既有约定一致（「留空按默认」不能被
+#    schema 拦成 422）。数值字段允许 `str`，因为前端输入框清空时会送 `""`。
+# 2. 数值字段一律 `mode="before"` 拒绝 bool（模块级 `_reject_bool`）—— Pydantic 在 lax
+#    模式下会把 `True` 转成 1，等于让「传布尔」这种畸形输入静默通过（service 层的
+#    isinstance 守卫会失效）。
+
+
+class QuizQuestionIn(BaseModel):
+    """组卷时的单题。字段全部可选：缺省由 service 的 ``build_question`` 补齐
+    （题型默认 ``single``、分值默认 5）。"""
+
+    qtype: str | None = None
+    content: str | None = None
+    score: float | str | None = None
+    options: list[dict] | str | None = None
+    answer: str | None = None
+    analysis: str | None = None
+
+    @field_validator("score", mode="before")
+    @classmethod
+    def _score_no_bool(cls, value):
+        return _reject_bool(value)
+
+
+class QuizCreateIn(BaseModel):
+    """创建测验（草稿）。"""
+
+    class_id: int | None = Field(None, description="必须是已存在的班级")
+    title: str | None = None
+    subject: str | None = None
+    description: str | None = None
+    duration_minutes: int | str | None = Field(None, description="限时（分钟），留空 = 不限时")
+    start_at: str | None = Field(None, description="YYYY-MM-DDTHH:MM")
+    end_at: str | None = Field(None, description="YYYY-MM-DDTHH:MM")
+    shuffle_questions: bool | None = None
+    show_result: bool | None = None
+    pass_score: float | str | None = None
+    questions: list[QuizQuestionIn] | None = None
+
+    @field_validator("class_id", "duration_minutes", "pass_score", mode="before")
+    @classmethod
+    def _number_no_bool(cls, value):
+        return _reject_bool(value)
+
+
+class QuizUpdateIn(QuizCreateIn):
+    """更新测验。语义同创建，但**只更新出现过的字段** ——
+    router 用 ``model_dump(exclude_unset=True)`` 保住这个区别（service 靠 ``"title" in
+    payload`` 判断是否要改，全量 dump 会把未传的字段一并置空）。"""
+
+
+class QuizAnswerIn(BaseModel):
+    question_id: int
+    answer: str | None = None
+
+    @field_validator("question_id", mode="before")
+    @classmethod
+    def _qid_no_bool(cls, value):
+        return _reject_bool(value)
+
+
+class QuizSubmitIn(BaseModel):
+    """交卷。判分权在服务端：这里**没有** score / is_correct 字段。"""
+
+    answers: list[QuizAnswerIn] | None = None
+    # 仅为兼容旧前端而保留；服务端一律用 started_at 自己算真实时长（R-1）
+    duration_seconds: int | str | None = Field(None, description="已废弃：服务端自行计算")
+
+    @field_validator("duration_seconds", mode="before")
+    @classmethod
+    def _dur_no_bool(cls, value):
+        return _reject_bool(value)
+
+
+class GradeItemIn(BaseModel):
+    question_id: int
+    score: float | str | None = None
+    comment: str | None = None
+
+    @field_validator("question_id", "score", mode="before")
+    @classmethod
+    def _grade_no_bool(cls, value):
+        return _reject_bool(value)
+
+
+class GradeIn(BaseModel):
+    """教师给主观题判分。"""
+
+    grades: list[GradeItemIn] | None = None
+
+
+# ============ 数据库备份请求体 ============
+class BackupNoteIn(BaseModel):
+    """立即备份的请求体（可选）。备注长度仍由 router 截断，避免超长直接 422。"""
+
+    note: str = Field("", description="备注，仅记录在审计与返回值里")
+
+
+class RestoreIn(BaseModel):
+    """恢复请求体。
+
+    ``confirm`` 必须是「恢复」二字 —— 不可回滚操作，前端让用户手输。
+
+    🔴 这里**只声明类型、不做取值校验**，由 ``backup_service.restore_backup``
+    抛 400 并给出中文文案。原因：``main.py:230`` 的 ``RequestValidationError`` 处理器
+    会把所有 Pydantic 错误统一改写成「参数校验失败：confirm」，具体 msg 到不了前端 ——
+    而这条提示恰恰要告诉用户「请输哪两个字」，不能丢。同理也没用
+    ``Literal["恢复"]``（它同样会被归一）。
+    """
+
+    confirm: str = Field("", description="必须原样填「恢复」，由 service 校验并提示")
 

@@ -15,9 +15,20 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import get_current_user, require_student, require_teacher
+from app.schemas import GradeIn, QuizCreateIn, QuizSubmitIn, QuizUpdateIn
 from app.services import quiz_service
 
 router = APIRouter(prefix="/api/quizzes", tags=["在线测验"])
+
+
+def _payload_dict(payload) -> dict:
+    """schema → service 需要的 dict。
+
+    ``exclude_unset=True`` 是**语义要求**而不是省事：``update_quiz`` 靠
+    ``"title" in payload`` 判断「这次要不要改标题」，全量 dump 会把没传的字段
+    一并带上 None，把「不改」变成「改成空」。
+    """
+    return payload.model_dump(exclude_unset=True)
 
 
 # ---------------- 教师侧 ----------------
@@ -39,8 +50,10 @@ def list_quizzes(
 
 
 @router.post("")
-def create_quiz(payload: dict, user=Depends(require_teacher), db: Session = Depends(get_db)):
-    return quiz_service.create_quiz(db, payload, user)
+def create_quiz(
+    payload: QuizCreateIn, user=Depends(require_teacher), db: Session = Depends(get_db)
+):
+    return quiz_service.create_quiz(db, _payload_dict(payload), user)
 
 
 @router.get("/{quiz_id}")
@@ -50,9 +63,9 @@ def get_quiz(quiz_id: int, user=Depends(get_current_user), db: Session = Depends
 
 @router.put("/{quiz_id}")
 def update_quiz(
-    quiz_id: int, payload: dict, user=Depends(require_teacher), db: Session = Depends(get_db)
+    quiz_id: int, payload: QuizUpdateIn, user=Depends(require_teacher), db: Session = Depends(get_db)
 ):
-    return quiz_service.update_quiz(db, quiz_id, payload, user)
+    return quiz_service.update_quiz(db, quiz_id, _payload_dict(payload), user)
 
 
 @router.delete("/{quiz_id}")
@@ -96,11 +109,11 @@ def attempt_detail(
 def grade_attempt(
     quiz_id: int,
     attempt_id: int,
-    payload: dict,
+    payload: GradeIn,
     user=Depends(require_teacher),
     db: Session = Depends(get_db),
 ):
-    return quiz_service.grade_attempt(db, quiz_id, attempt_id, payload, user)
+    return quiz_service.grade_attempt(db, quiz_id, attempt_id, _payload_dict(payload), user)
 
 
 @router.get("/{quiz_id}/stats")
@@ -117,9 +130,9 @@ def start_quiz(quiz_id: int, user=Depends(require_student), db: Session = Depend
 
 @router.post("/{quiz_id}/submit")
 def submit_quiz(
-    quiz_id: int, payload: dict, user=Depends(require_student), db: Session = Depends(get_db)
+    quiz_id: int, payload: QuizSubmitIn, user=Depends(require_student), db: Session = Depends(get_db)
 ):
-    return quiz_service.submit_quiz(db, quiz_id, payload, user)
+    return quiz_service.submit_quiz(db, quiz_id, _payload_dict(payload), user)
 
 
 @router.get("/{quiz_id}/result")

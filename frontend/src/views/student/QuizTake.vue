@@ -68,6 +68,13 @@
         </div>
       </div>
 
+      <div v-if="submitFailed" class="submit-failed">
+        <span>交卷失败，答案仍在本页（请勿关闭或刷新页面）</span>
+        <el-button type="danger" size="small" :loading="submitting" @click="doSubmit(true)">
+          重试交卷
+        </el-button>
+      </div>
+
       <div class="take-foot">
         <el-button @click="backToList">稍后再答</el-button>
         <el-button type="primary" :loading="submitting" @click="doSubmit">交卷</el-button>
@@ -104,6 +111,8 @@ const paper = ref(null)
 const loading = ref(true)
 const error = ref(false)
 const submitting = ref(false)
+/** 非 409 的提交失败：需要留在本页给出「重试交卷」入口（S-7） */
+const submitFailed = ref(false)
 /** 单选/判断/填空/简答：`{ [questionId]: '答案' }` */
 const answers = reactive({})
 /** 多选：`{ [questionId]: ['A','C'] }`，提交时拼成升序字母串 */
@@ -229,6 +238,7 @@ async function doSubmit(auto = false) {
     }
   }
   submitting.value = true
+  submitFailed.value = false
   try {
     const duration = paper.value.attempt?.started_at
       ? Math.max(
@@ -253,8 +263,15 @@ async function doSubmit(auto = false) {
       router.replace(`/quizzes/${quizId}/result`)
       return
     }
-    // 其余错误：解除自动交卷锁，让学生能重试
+    // 其余错误：解除自动交卷锁，**并把「重试交卷」入口亮出来**（S-7）。
+    // 自动交卷失败时倒计时已归零、tick 也已 clearInterval，若只复位锁而不提示，
+    // 学生看到的就是「到点了但页面没反应」；刷新又会被后端 `_ensure_open` 挡住。
+    // 有 response 的情况下全局拦截器已经弹过 toast，这里不再重复弹，只补页面内状态。
     autoSubmitting = false
+    submitFailed.value = true
+    if (!e?.response) {
+      ElMessage.error('交卷失败：网络异常，请点「重试交卷」')
+    }
   } finally {
     submitting.value = false
   }
@@ -348,5 +365,18 @@ function backToList() {
   justify-content: flex-end;
   gap: 12px;
   margin: 16px 0 32px;
+}
+.submit-failed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 16px 0 -4px;
+  padding: 10px 14px;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 13px;
 }
 </style>
