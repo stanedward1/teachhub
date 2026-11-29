@@ -48,6 +48,7 @@ from app.permissions import (
 from app.utils import normalize_page, to_dict
 from app.uploads import ensure_upload_path, resolve_upload_path
 from app.services import ai_grading
+from app.services import peer_review_service
 
 logger = logging.getLogger("teachhub.homework")
 
@@ -225,7 +226,9 @@ def _remove_upload_files(paths) -> None:
             if os.path.isfile(full):
                 os.remove(full)
         except OSError:
-            pass
+            # 孤儿文件删不掉不影响业务正确性（库里的引用已经清空），
+            # 但若不记录就永远不会有人发现磁盘在持续堆积 ⇒ 留一条 warning。
+            logger.warning("清理孤儿附件失败，文件残留：%r", full, exc_info=True)
 
 
 def _remove_unreferenced_upload_files(db: Session, paths) -> None:
@@ -788,12 +791,16 @@ def list_submissions(
     }
     items = []
     ai_map = _ai_status_map(db, sid_list)
+    # 互评均分（搭车字段，零新增端点）：一次 GROUP BY 批量聚合，无 N+1；
+    # 仅统计有效互评（status=submitted），无有效互评为 None（前端显示「暂无」）。
+    peer_avg_map = peer_review_service.peer_avg_score_map(db, sid_list)
     for s in rows:
         d = to_dict(s)
         info = stu_map.get(s.student_id)
         d["student_name"] = info["name"] if info else None
         d["student_avatar"] = avatar_map.get(s.student_id)
         d["is_excellent"] = s.id in excellent_ids
+        d["peer_avg_score"] = peer_avg_map.get(s.id)
         # AI 批改状态：教师端「AI 批改」按钮的结果反馈（批改中 / 已批改 / 未批改）
         ai = ai_map.get(s.id) or {}
         d["ai_grading_status"] = ai.get("status")
@@ -857,89 +864,59 @@ def unsubmitted_students(db: Session, assignment_id: int, user: User) -> dict:
     }
 
 
-def score_distribution(db: Session, assignment_id: int, user: User) -> dict:
-    """作业任务的分数段分布（教师端「看分数段的人员」）。
-
-    分数口径（用户拍板）：
-    - **教师点评分**（``SubmissionComment.score``，取该提交最新一条非空 score）；
-    - **AI 批改分**（``AiGradingResult.score``，**仅 status=success 且有分**）；
-    - 有效分（用于归段）= 教师分优先，无则 AI 分；两者皆无 = 已提交但「未评分」。
-
-    双评分并列（2026-10-11 契约扩展）：三类明细的每条记录都带
-    ``teacher_score`` / ``ai_score``（``int|None``，**缺失用 None 而非 0**），
-    前端据此决定「教师评分 / AI 评分」两列各自是否展示；``score``/``segment``
-    为兼容旧消费方保留。
-
-    分段（固定五段）：90-100 优秀 / 80-89 良好 / 70-79 中等 / 60-69 及格 / 0-59 不及格。
-    口径唯一真源为 ``app.constants.SCORE_BANDS``，与教务看板、学情评语共用（S-01）。
-
-    未交学生单列：作业下发班级中在籍（``is_dropped_out=False``）但无 Submission 记录者。
-
-    口径自洽（可用于断言）：``total = submitted_count + unsubmitted_count``；
-    ``submitted_count = scored_count + unscored_count``；``scored_count = Σ segments[i].count``。
-
-    Returns:
-        ``{ assignment_id, assignment_title, total, submitted_count,
-           scored_count, unscored_count, unsubmitted_count, segments: [...],
-           scored_students: [...], unscored_students: [...], unsubmitted: [...] }``
-    """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
-    check_teacher_assignment_access(db, user, a)
-
-    # 在籍学生（作业下发班级，排除退学）
-    students = (
-        db.query(Student)
-        .filter(Student.class_id == a.class_id, Student.is_dropped_out.is_(False))
-        .order_by(Student.student_no)
-        .all()
-    )
-    student_ids = {s.id for s in students}
-
-    # 该作业全部提交（student_id -> submission_id）
-    subs = (
-        db.query(Submission.id, Submission.student_id)
-        .filter(Submission.assignment_id == assignment_id)
-        .all()
-    )
-    sub_by_student = {sid: sub_id for sub_id, sid in subs}
-
-    # 教师点评分（最新一条非空 score，按提交维度聚合）
+def _teacher_score_map(db: Session, sub_by_student: dict) -> dict[int, int]:
+    """教师点评分（submission_id -> 最新一条非空 score，按提交维度聚合）。"""
     teacher_scores: dict[int, int] = {}
-    if sub_by_student:
-        comment_rows = (
-            db.query(SubmissionComment.submission_id, SubmissionComment.score)
-            .filter(
-                SubmissionComment.submission_id.in_(sub_by_student.values()),
-                SubmissionComment.score.isnot(None),
-            )
-            .order_by(SubmissionComment.submission_id, SubmissionComment.id.desc())
-            .all()
+    if not sub_by_student:
+        return teacher_scores
+    comment_rows = (
+        db.query(SubmissionComment.submission_id, SubmissionComment.score)
+        .filter(
+            SubmissionComment.submission_id.in_(sub_by_student.values()),
+            SubmissionComment.score.isnot(None),
         )
-        for sub_id, score in comment_rows:
-            teacher_scores.setdefault(sub_id, score)  # 降序遍历，首次即最新
+        .order_by(SubmissionComment.submission_id, SubmissionComment.id.desc())
+        .all()
+    )
+    for sub_id, score in comment_rows:
+        teacher_scores.setdefault(sub_id, score)  # 降序遍历，首次即最新
+    return teacher_scores
 
-    # AI 批改分（submission_id -> score）
-    # 🔴 只有 status=success 且 score 非空才算「有效 AI 分」：pending（批改中）/ failed
-    # （失败，error 里可能有中间分）都不得当作成绩参与分段与展示（2026-10-11 契约修复）。
-    ai_scores: dict[int, int] = {}
-    if sub_by_student:
-        ai_rows = (
-            db.query(AiGradingResult.submission_id, AiGradingResult.score)
-            .execution_options(skip_tenant_filter=True)
-            .filter(
-                AiGradingResult.submission_id.in_(sub_by_student.values()),
-                AiGradingResult.status == STATUS_SUCCESS,
-                AiGradingResult.score.isnot(None),
-            )
-            .all()
+
+def _ai_score_map(db: Session, sub_by_student: dict) -> dict[int, int]:
+    """AI 批改分（submission_id -> score）。
+
+    🔴 只有 status=success 且 score 非空才算「有效 AI 分」：pending（批改中）/ failed
+    （失败，error 里可能有中间分）都不得当作成绩参与分段与展示（2026-10-11 契约修复）。
+    """
+    if not sub_by_student:
+        return {}
+    ai_rows = (
+        db.query(AiGradingResult.submission_id, AiGradingResult.score)
+        .execution_options(skip_tenant_filter=True)
+        .filter(
+            AiGradingResult.submission_id.in_(sub_by_student.values()),
+            AiGradingResult.status == STATUS_SUCCESS,
+            AiGradingResult.score.isnot(None),
         )
-        ai_scores = {sub_id: score for sub_id, score in ai_rows}
+        .all()
+    )
+    return {sub_id: score for sub_id, score in ai_rows}
 
-    # 分段表与归段逻辑均取自 app.constants（全站唯一真源），本函数不再保留副本——
-    # 此前这里是 `segment_of()` if 链 + `SEGMENTS` 表两份同义表示（S-14），且阈值与
-    # 教务看板、学情评语各不相同时会造成同一分数不同等级（S-01）。
+
+def _classify_scored_students(
+    students: list,
+    sub_by_student: dict,
+    teacher_scores: dict[int, int],
+    ai_scores: dict[int, int],
+) -> tuple[list, list, list, list]:
+    """把在籍学生按「未交 / 已交未评分 / 已评分」分桶，并归段计数。
+
+    返回 ``(seg_counts, scored_students, unscored_students, unsubmitted)``。
+    分段表与归段逻辑均取自 app.constants（全站唯一真源），本模块不保留副本——
+    此前这里是 `segment_of()` if 链 + `SEGMENTS` 表两份同义表示（S-14），且阈值与
+    教务看板、学情评语各不相同时会造成同一分数不同等级（S-01）。
+    """
     seg_counts = [0] * len(SCORE_BANDS)
     scored_students = []
     unscored_students = []
@@ -996,6 +973,62 @@ def score_distribution(db: Session, assignment_id: int, user: User) -> dict:
                 "ai_score": ai_score,
             }
         )
+    return seg_counts, scored_students, unscored_students, unsubmitted
+
+
+def score_distribution(db: Session, assignment_id: int, user: User) -> dict:
+    """作业任务的分数段分布（教师端「看分数段的人员」）。
+
+    分数口径（用户拍板）：
+    - **教师点评分**（``SubmissionComment.score``，取该提交最新一条非空 score）；
+    - **AI 批改分**（``AiGradingResult.score``，**仅 status=success 且有分**）；
+    - 有效分（用于归段）= 教师分优先，无则 AI 分；两者皆无 = 已提交但「未评分」。
+
+    双评分并列（2026-10-11 契约扩展）：三类明细的每条记录都带
+    ``teacher_score`` / ``ai_score``（``int|None``，**缺失用 None 而非 0**），
+    前端据此决定「教师评分 / AI 评分」两列各自是否展示；``score``/``segment``
+    为兼容旧消费方保留。
+
+    分段（固定五段）：90-100 优秀 / 80-89 良好 / 70-79 中等 / 60-69 及格 / 0-59 不及格。
+    口径唯一真源为 ``app.constants.SCORE_BANDS``，与教务看板、学情评语共用（S-01）。
+
+    未交学生单列：作业下发班级中在籍（``is_dropped_out=False``）但无 Submission 记录者。
+
+    口径自洽（可用于断言）：``total = submitted_count + unsubmitted_count``；
+    ``submitted_count = scored_count + unscored_count``；``scored_count = Σ segments[i].count``。
+
+    Returns:
+        ``{ assignment_id, assignment_title, total, submitted_count,
+           scored_count, unscored_count, unsubmitted_count, segments: [...],
+           scored_students: [...], unscored_students: [...], unsubmitted: [...] }``
+    """
+    a = db.get(Assignment, assignment_id)
+    if not a:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    check_teacher_assignment_access(db, user, a)
+
+    # 在籍学生（作业下发班级，排除退学）
+    students = (
+        db.query(Student)
+        .filter(Student.class_id == a.class_id, Student.is_dropped_out.is_(False))
+        .order_by(Student.student_no)
+        .all()
+    )
+    student_ids = {s.id for s in students}
+
+    # 该作业全部提交（student_id -> submission_id）
+    subs = (
+        db.query(Submission.id, Submission.student_id)
+        .filter(Submission.assignment_id == assignment_id)
+        .all()
+    )
+    sub_by_student = {sid: sub_id for sub_id, sid in subs}
+
+    teacher_scores = _teacher_score_map(db, sub_by_student)
+    ai_scores = _ai_score_map(db, sub_by_student)
+    seg_counts, scored_students, unscored_students, unsubmitted = _classify_scored_students(
+        students, sub_by_student, teacher_scores, ai_scores
+    )
 
     segments = [
         {
@@ -1077,6 +1110,19 @@ def get_submission(db: Session, submission_id: int, user: User) -> dict:
         .first()
     )
     d["ai_grading"] = _ai_grading_out(ai_result, for_student=(user.role == "student"))
+    # 互评均分（搭车字段）：教师/管理员恒可看；学生端**仅解锁后**返回，未解锁为 None
+    # —— 明细一律走 received_peer_reviews 的 409 闸口（设计 §3.4 搭车字段口径）。
+    if user.role == "student":
+        stu_for_peer = get_student_by_account(db, user)
+        d["peer_avg_score"] = (
+            peer_review_service.peer_avg_for_student(db, submission_id, stu_for_peer.id)
+            if stu_for_peer
+            else None
+        )
+    else:
+        d["peer_avg_score"] = peer_review_service.peer_avg_score_map(db, [submission_id]).get(
+            submission_id
+        )
     return d
 
 
@@ -1187,6 +1233,10 @@ def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
         # 作废必须与本次重交**同一事务**（RBT-74）：放在 commit 之后 + 内部自己 commit，
         # 一旦作废失败就只剩日志，师生继续看到旧内容的批改结论。
         _discard_ai_grading(db, existing.id)
+        # 互评同理（docs/ARCH-2026-11-28-PEER-REVIEW.md §4）：互评是对**旧版作品**的
+        # 评价，重交后一律软失效 + 自动补分（新 assigned 行）。同样**不自行 commit**，
+        # 与重交共用下方同一个 commit（铁律 6）。
+        peer_review_service.invalidate_reviews_of_submission(db, existing.id)
         db.commit()
         _remove_unreferenced_upload_files(db, [replaced])
         db.refresh(existing)
@@ -1222,8 +1272,9 @@ def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
         if filepath:
             existing.filepath = filepath
             existing.filename = filename or existing.filename
-        # 同上（RBT-74）：作废旧批改与本次重交同属一个事务
+        # 同上（RBT-74）：作废旧批改与本次重交同属一个事务；互评失效补分同口径
         _discard_ai_grading(db, existing.id)
+        peer_review_service.invalidate_reviews_of_submission(db, existing.id)
         db.commit()
         db.refresh(existing)
         return to_dict(existing)

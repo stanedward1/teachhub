@@ -2,7 +2,7 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.constants import SCORE_MAX, SCORE_MIN
+from app.constants import PEER_REVIEW_N_DEFAULT, PEER_REVIEW_N_MAX, PEER_REVIEW_N_MIN, SCORE_MAX, SCORE_MIN
 
 
 def _reject_bool(value, message: str = "必须是数字"):
@@ -491,6 +491,46 @@ class SubmissionCommentCreate(BaseModel):
     score: int | None = Field(None, description="可选评分（0-100）")
 
 
+# ============ 作品互评（docs/ARCH-2026-11-28-PEER-REVIEW.md §3.4） ============
+# 分工与在线测验一致：schema 只做类型层，业务规则（N 范围 2~5 / score 钳位 0~100 /
+# comment 长度上限）由 service 层判定，报错文案不重叠。
+# 常量唯一真源见 app.constants.PEER_REVIEW_*（约定 6），这里只引用默认值。
+
+class PeerReviewAssignCreate(BaseModel):
+    """教师发起互评分配请求体（`POST /api/homework/assignments/{id}/peer-reviews`）。
+
+    `n` 缺省取 `PEER_REVIEW_N_DEFAULT`（3）；范围 2~5 由 service 层校验（非法 400），
+    此处刻意不加 `ge/le`，保持项目「范围校验归 service」的既有口径。
+    """
+
+    n: int | None = Field(
+        PEER_REVIEW_N_DEFAULT,
+        description=f"每人互评份数（{PEER_REVIEW_N_MIN}~{PEER_REVIEW_N_MAX}，缺省 {PEER_REVIEW_N_DEFAULT}）",
+    )
+
+    @field_validator("n", mode="before")
+    @classmethod
+    def _n_no_bool(cls, value):
+        return _reject_bool(value, "互评份数不能是布尔值")
+
+
+class PeerReviewSubmitCreate(BaseModel):
+    """学生提交互评请求体（`POST /api/homework/peer-reviews/{id}/submit`）。
+
+    - `score` 必填但缺省为 None：由 service 层判空返回 400（口径同 `SubmissionCommentCreate.score`）；
+      越界值由 service 层 `_clamp_peer_score` 钳到 0~100 入库（不报错）。
+    - `comment` 可选，≤1000 字由 service 层拦截（对齐 WorkComment 口径）。
+    """
+
+    score: int | None = Field(None, description="评分（0-100，越界按边界钳位入库）")
+    comment: str | None = Field(None, description="评语（可选，最多 1000 字）")
+
+    @field_validator("score", mode="before")
+    @classmethod
+    def _score_no_bool(cls, value):
+        return _reject_bool(value, "评分必须是数字")
+
+
 # ============================================================
 # 响应模型（Out）：补全 OpenAPI 文档与响应序列化校验。
 # 使用 from_attributes=True 使 ORM 对象可直接被 response_model 序列化；
@@ -676,6 +716,10 @@ class AssignmentRow(_ReadOut):
     class_id: int | None = None
     school_id: int | None = None
     short_name: str | None = None
+    # 作品互评份数（NULL=未开启互评，2~5）：models.homework.Assignment 新增列，
+    # 🔴 必须在此声明 —— AssignmentRow 走 extra="ignore"，漏声明会被静默丢弃，
+    # 契约审计（test_audit_2026_11_04_r6 双向一致用例）会红。
+    peer_review_n: int | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
     # 序列化时附加

@@ -83,6 +83,22 @@ def batch_student_map(db: Session, student_ids) -> dict:
     return {s.id: {"name": s.name, "no": s.student_no} for s in rows}
 
 
+def batch_student_rows(db: Session, student_ids) -> dict[int, Student]:
+    """返回 {student_id: Student}（整行对象，需要 class_id 等字段时用），一次查询。"""
+    ids = [i for i in (student_ids or []) if i is not None]
+    if not ids:
+        return {}
+    return {s.id: s for s in db.query(Student).filter(Student.id.in_(ids)).all()}
+
+
+def batch_class_map(db: Session, class_ids) -> dict[int, str]:
+    """返回 {class_id: class_name}，一次查询（需要完整对象时直接 db.query(Classroom)）。"""
+    ids = [i for i in (class_ids or []) if i is not None]
+    if not ids:
+        return {}
+    return {c.id: c.name for c in db.query(Classroom).filter(Classroom.id.in_(ids)).all()}
+
+
 def batch_user_map(db: Session, user_ids) -> dict:
     """返回 {user_id: {"name": ..., "avatar": ...}}，一次查询。"""
     ids = [i for i in (user_ids or []) if i is not None]

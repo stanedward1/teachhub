@@ -17,11 +17,14 @@ from app.deps import (
 from app.schemas import (
     AiCompanionAsk,
     AssignmentListOut,
+    PeerReviewAssignCreate,
+    PeerReviewSubmitCreate,
     SubmissionCommentCreate,
     SubmissionCreate,
 )
 from app.services import ai_analysis as ai_analysis_service
 from app.services import ai_companion, ai_companion_teacher, homework_service
+from app.services import peer_review_service
 
 router = APIRouter(prefix="/api/homework", tags=["作业提交平台"])
 
@@ -246,6 +249,90 @@ def add_comment(
     db: Session = Depends(get_db),
 ):
     return homework_service.add_comment(db, excellent_id, payload, user)
+
+
+# ---------------- 作品互评（docs/ARCH-2026-11-28-PEER-REVIEW.md §3.4） ----------------
+# 分层复刻 AI 学伴段：本段只做「声明路径 + 依赖注入 + 调 service + 返回」；
+# 业务逻辑与数据访问见 `services/peer_review_service.py`。
+# 状态码口径：路径 id 不存在 404；业务状态冲突（重复分配/重复提交/未解锁/人数不足）409；
+# 参数非法 400/422。学生端互评身份一律匿名，教师端实名（序列化在 service 层分别构造）。
+
+# ---- 教师侧 4 个端点（🔴 require_teacher）----
+@router.post("/assignments/{assignment_id}/peer-reviews")
+def assign_peer_reviews(
+    assignment_id: int,
+    payload: PeerReviewAssignCreate,
+    user=Depends(require_teacher),
+    db: Session = Depends(get_db),
+):
+    """教师一键随机分配互评（每人 N 份、不含本人；N 缺省 3，范围 2~5）。
+
+    409=已存在分配 / 参与人数不足（≤2 人已提交）；N 大于参与人数-1 时自动降级。
+    """
+    return peer_review_service.assign_peer_reviews(db, assignment_id, payload.model_dump(), user)
+
+
+@router.get("/assignments/{assignment_id}/peer-reviews")
+def list_assignment_peer_reviews(
+    assignment_id: int,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    user=Depends(require_teacher),
+    db: Session = Depends(get_db),
+):
+    """该作业的互评明细（含 reviewer 实名 + 被评学生名），分页。"""
+    return peer_review_service.list_assignment_peer_reviews(db, assignment_id, user, page, page_size)
+
+
+@router.get("/assignments/{assignment_id}/peer-reviews/progress")
+def peer_review_progress(
+    assignment_id: int,
+    user=Depends(require_teacher),
+    db: Session = Depends(get_db),
+):
+    """互评进度看板（F8）：完成率、未完成名单、每份作品收评数。"""
+    return peer_review_service.peer_review_progress(db, assignment_id, user)
+
+
+@router.delete("/peer-reviews/{peer_review_id}")
+def delete_peer_review(
+    peer_review_id: int,
+    user=Depends(require_teacher),
+    db: Session = Depends(get_db),
+):
+    """教师删除恶意/敷衍互评：软失效（invalidated）+ 同事务自动补分；已失效幂等 200。"""
+    return peer_review_service.delete_peer_review(db, peer_review_id, user)
+
+
+# ---- 学生侧 3 个端点（🔴 必须 require_student）----
+@router.get("/peer-reviews/mine")
+def my_peer_reviews(user=Depends(require_student), db: Session = Depends(get_db)):
+    """学生的互评任务列表（作者匿名）+ 总进度/解锁态。"""
+    return peer_review_service.my_peer_reviews(db, user)
+
+
+@router.post("/peer-reviews/{peer_review_id}/submit")
+def submit_peer_review(
+    peer_review_id: int,
+    payload: PeerReviewSubmitCreate,
+    user=Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    """学生提交互评（score 0~100 越界钳位入库；comment ≤1000 字；重复提交 409）。"""
+    return peer_review_service.submit_peer_review(db, peer_review_id, payload.model_dump(), user)
+
+
+@router.get("/assignments/{assignment_id}/peer-reviews/received")
+def received_peer_reviews(
+    assignment_id: int,
+    user=Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    """学生查看自己作品收到的互评（对被评者匿名）。
+
+    🔴 解锁闸口：未完成全部分配份数 → 409（进度写在 detail 里）；教师不受限走明细端点。
+    """
+    return peer_review_service.received_peer_reviews(db, assignment_id, user)
 
 
 # ---------------- AI 学伴（docs/DESIGN-AI学伴.md §4.2 / §14.2） ----------------

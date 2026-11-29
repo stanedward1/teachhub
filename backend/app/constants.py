@@ -73,6 +73,25 @@ POINTS_PER_RECORD_MIN = -100
 POINTS_PER_RECORD_MAX = 100
 
 
+# 作品互评口径（docs/ARCH-2026-11-28-PEER-REVIEW.md §7 约定 5/6）
+# ----------------------------------------------------------------
+# N 的默认值与合法范围**只在这里定义一次**：schema 缺省引用 `PEER_REVIEW_N_DEFAULT`，
+# service 层范围校验引用 `_MIN`/`_MAX`，前端选择器也按 2~5 展示 —— 任何一处都不允许
+# 另写字面量，否则「接口说合法 2~5、前端却只让选 3~4」这类口径错位会再次出现。
+PEER_REVIEW_N_DEFAULT = 3
+PEER_REVIEW_N_MIN = 2
+PEER_REVIEW_N_MAX = 5
+
+# 互评评语长度上限（对齐 WorkComment 的 _WORK_COMMENT_MAX_CHARS=1000 口径）。
+# `peer_reviews.comment` 是 Text（库层无上限），由 service 层在写入前拦截。
+PEER_REVIEW_COMMENT_MAX_CHARS = 1000
+
+# 互评分数合法区间（0~100 整数，与 SubmissionComment.score 口径一致）。
+# service 层 `_clamp_peer_score` 越界按边界钳位入库（仿 clamp_points，而非报错）。
+PEER_REVIEW_SCORE_MIN = 0
+PEER_REVIEW_SCORE_MAX = 100
+
+
 def segment_index(score: int | float) -> int:
     """返回分数落在 ``SCORE_BANDS`` 中的下标（0=优秀 … 4=不及格）。
 
