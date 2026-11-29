@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.constants import DEFAULT_PAGE_SIZE
-from app.audit import audit
+from app.audit import audit, batch_class_map, batch_student_rows
 from app.cleanup import delete_avatar_file, purge_student_data, purge_user_data
 from app.constants import SCORE_BANDS, segment_index
 from app.permissions import (
@@ -794,8 +794,38 @@ def list_audit_logs(db: Session, action: str = "", keyword: str = "", date: str 
 
 
 def dashboard(db: Session, user: User) -> dict:
-    # 教师只能查看自己负责班级的数据；管理员查看全校。
-    # 均排除毕业班级与退学学生（看板不展示）。
+    """教师/管理员工作台看板。
+
+    分段实现见 ``_dashboard_*`` 系列函数；本函数只按**原有执行顺序**组装返回值，
+    返回结构与拆分前完全一致（前端 Dashboard.vue 逐键消费，勿改键名）。
+    """
+    class_ids, student_ids = _dashboard_scope(db, user)
+    counts = _dashboard_counts(db, user, class_ids, student_ids)
+    leave_trend, leave_details = _dashboard_leave_section(db, student_ids)
+    score_dist, score_dist_by_exam = _dashboard_score_section(db, student_ids)
+    recent = _dashboard_recent_section(db, user, student_ids)
+    attendance = _dashboard_attendance(db, class_ids)
+    identity = _dashboard_identity(db, user)
+    alerts = _build_alerts(db, user, class_ids, student_ids)
+    return {
+        "identity": identity,
+        "attendance": attendance,
+        "alerts": alerts,
+        "counts": counts,
+        "leave_trend": leave_trend,
+        "leave_details": leave_details,
+        "score_dist": score_dist,
+        "score_dist_by_exam": score_dist_by_exam,
+        "recent": recent,
+    }
+
+
+def _dashboard_scope(db: Session, user: User) -> tuple[list, list]:
+    """看板数据范围，返回 ``(class_ids, student_ids)``。
+
+    教师只能查看自己负责班级的数据；管理员查看全校。
+    均排除毕业班级与退学学生（看板不展示）。
+    """
     if not is_any_admin(user):
         teacher_class_ids = get_teacher_class_ids(db, user.id)
         class_ids = [c.id for c in db.query(Classroom).filter(
@@ -815,37 +845,41 @@ def dashboard(db: Session, user: User) -> dict:
             sq = sq.filter(Student.school_id == user.school_id)
         class_ids = [c.id for c in cq.all()]
         student_ids = [s.id for s in sq.all()]
+    return class_ids, student_ids
 
-    def _count(model, id_col=None, ids=None):
-        q = db.query(model)
-        if id_col is not None and ids is not None:
-            q = q.filter(id_col.in_(ids))
-        return q.count()
 
-    student_count = len(student_ids)
-    class_count = len(class_ids)
+def _dashboard_count(db: Session, model, id_col=None, ids=None) -> int:
+    q = db.query(model)
+    if id_col is not None and ids is not None:
+        q = q.filter(id_col.in_(ids))
+    return q.count()
+
+
+def _dashboard_tenant_count(db: Session, user: User, model) -> int:
     # 租户隔离（原实现为全表 count，学校管理员会看到全平台数量，属跨校串数）：
     # - 资源 / 试卷**没有班级归属维度**（模型上只有 school_id），是校级/平台级资产库，
     #   因此按 school_id 过滤；平台超管 school_id 为空 → 统计全平台。
     # - 其余计数一律按 `class_ids` / `student_ids` 收敛，口径统一。
-    def _tenant_count(model):
-        q = db.query(model)
-        if user.school_id is not None:
-            q = q.filter(model.school_id == user.school_id)
-        return q.count()
+    q = db.query(model)
+    if user.school_id is not None:
+        q = q.filter(model.school_id == user.school_id)
+    return q.count()
 
+
+def _dashboard_counts(db: Session, user: User, class_ids: list, student_ids: list) -> dict:
+    """顶部数字卡片（学生/班级/作业/提交/资源/试卷/请假/沟通/今日请假）。"""
     # 🔴 「作业任务」原先也走 `_tenant_count(Assignment)`，于是教师看到的是**全校**作业数
     # 而他同屏的「学生总数 / 提交总数 / 请假记录」都是**本班**口径 —— 一张看板两套口径，
     # 既误导教师（把全校数当成自己的工作量），又让教师间接得知全校规模。
     # `Assignment` 有 `class_id`（非空），因此改为按班级收敛，与同屏其余卡片一致：
     # 教师只看自己带的班，管理员看本校（超管看全部）的**在籍**班级 —— 与看板
     # 「排除毕业班级」的既有原则统一（副作用：毕业班级的作业不再计入，属修正）。
-    assignment_count = _count(Assignment, Assignment.class_id, class_ids)
-    resource_count = _tenant_count(Resource)
-    exam_count = _tenant_count(Exam)
-    submission_count = _count(Submission, Submission.student_id, student_ids)
-    leave_count = _count(Leave, Leave.student_id, student_ids)
-    comm_count = _count(Communication, Communication.student_id, student_ids)
+    assignment_count = _dashboard_count(db, Assignment, Assignment.class_id, class_ids)
+    resource_count = _dashboard_tenant_count(db, user, Resource)
+    exam_count = _dashboard_tenant_count(db, user, Exam)
+    submission_count = _dashboard_count(db, Submission, Submission.student_id, student_ids)
+    leave_count = _dashboard_count(db, Leave, Leave.student_id, student_ids)
+    comm_count = _dashboard_count(db, Communication, Communication.student_id, student_ids)
 
     # ⚠️ 「今天」的边界必须交给**数据库**计算：`Leave.created_at` 由 `server_default=func.now()`
     # 生成（SQLite 为 UTC、MySQL 为库本地时区），而 Python 的 `datetime.now()` 取的是
@@ -862,18 +896,29 @@ def dashboard(db: Session, user: User) -> dict:
         if student_ids is not None
         else db.query(Leave).filter(func.date(Leave.created_at) == func.current_date()).count()
     )
+    return {
+        "student": len(student_ids),
+        "class": len(class_ids),
+        "assignment": assignment_count,
+        "submission": submission_count,
+        "resource": resource_count,
+        "exam": exam_count,
+        "leave": leave_count,
+        "communication": comm_count,
+        "today_leave": today_leaves,
+    }
 
-    # 近 7 天请假详情（含人员姓名、类型、时长）：一次查询 + 批量加载，避免 N+1
+
+def _dashboard_leave_section(db: Session, student_ids: list) -> tuple[list, list]:
+    """近 7 天请假趋势与详情（含人员姓名、班级、时长），返回 ``(trend, leave_details)``。"""
     week_end = date.today()
     week_start = week_end - timedelta(days=6)
     week_leave_q = db.query(Leave).filter(Leave.start_date >= week_start, Leave.start_date <= week_end)
     if student_ids is not None:
         week_leave_q = week_leave_q.filter(Leave.student_id.in_(student_ids))
     week_leaves = week_leave_q.all()
-    stu_ids = {l.student_id for l in week_leaves}
-    stu_map = {s.id: s for s in db.query(Student).filter(Student.id.in_(stu_ids)).all()} if stu_ids else {}
-    cls_ids = {s.class_id for s in stu_map.values() if s.class_id}
-    cls_map = {c.id: c.name for c in db.query(Classroom).filter(Classroom.id.in_(cls_ids)).all()} if cls_ids else {}
+    stu_map = batch_student_rows(db, {l.student_id for l in week_leaves})
+    cls_map = batch_class_map(db, {s.class_id for s in stu_map.values() if s.class_id})
     leaves_by_day: dict = {}
     for l in week_leaves:
         leaves_by_day.setdefault(l.start_date, []).append(l)
@@ -899,8 +944,11 @@ def dashboard(db: Session, user: User) -> dict:
             })
         trend.append({"date": day.strftime("%m-%d"), "count": len(day_leaves)})
         leave_details.append({"date": day.strftime("%m-%d"), "count": len(day_leaves), "items": items})
+    return trend, leave_details
 
-    # 成绩分布（按考试名称分组，含百分比）
+
+def _dashboard_score_section(db: Session, student_ids: list) -> tuple[dict, dict]:
+    """成绩分布（按考试名称分组，含百分比），返回 ``(总体 dist, 按考试分组)``。"""
     score_q = db.query(Score)
     if student_ids is not None:
         score_q = score_q.filter(Score.student_id.in_(student_ids))
@@ -918,17 +966,18 @@ def dashboard(db: Session, user: User) -> dict:
     # 兼容旧前端：总体分布
     scores = [s.score for s in score_rows]
     dist = _score_distribution(scores)
+    return dist, score_dist_by_exam
 
-    # 最近动态（请假 + 工作日志）
+
+def _dashboard_recent_section(db: Session, user: User, student_ids: list) -> list:
+    """最近动态（请假 + 工作日志）。"""
     recent = []
     leave_q = db.query(Leave)
     if student_ids is not None:
         leave_q = leave_q.filter(Leave.student_id.in_(student_ids))
     recent_leaves = leave_q.order_by(Leave.id.desc()).limit(5).all()
-    rstu_ids = {l.student_id for l in recent_leaves}
-    rstu_map = {s.id: s for s in db.query(Student).filter(Student.id.in_(rstu_ids)).all()} if rstu_ids else {}
-    rcls_ids = {s.class_id for s in rstu_map.values() if s.class_id}
-    rcls_map = {c.id: c.name for c in db.query(Classroom).filter(Classroom.id.in_(rcls_ids)).all()} if rcls_ids else {}
+    rstu_map = batch_student_rows(db, {l.student_id for l in recent_leaves})
+    rcls_map = batch_class_map(db, {s.class_id for s in rstu_map.values() if s.class_id})
     for l in recent_leaves:
         stu = rstu_map.get(l.student_id)
         class_name = rcls_map.get(stu.class_id) if stu and stu.class_id else ""
@@ -958,8 +1007,11 @@ def dashboard(db: Session, user: User) -> dict:
                 "time": w.date or "",
             }
         )
+    return recent
 
-    # 近 7 天出勤统计
+
+def _dashboard_attendance(db: Session, class_ids: list) -> dict:
+    """近 7 天出勤统计（总出勤率、趋势、分班）。"""
     # 注：`attendance.date` 是**业务日期**（记录出勤发生在哪一天），不是时间戳，
     # 因此按**本地日历日**比较是正确的 —— 与 created_at 类时间戳必须用数据库时钟
     # 的规则不冲突（见 docs/DEVELOPMENT.md §3.4）。
@@ -1006,7 +1058,7 @@ def dashboard(db: Session, user: User) -> dict:
             }
         )
     att_by_class.sort(key=lambda x: x["class_id"])
-    attendance = {
+    return {
         "rate": round(att_status["出勤"] / att_total * 100, 1) if att_total else 0,
         "status": att_status,
         "total": att_total,
@@ -1020,7 +1072,9 @@ def dashboard(db: Session, user: User) -> dict:
         "by_class": att_by_class,
     }
 
-    # 当前教师身份（班主任/科任班级），用于看板专属标识
+
+def _dashboard_identity(db: Session, user: User) -> dict:
+    """当前教师身份（班主任/科任班级），用于看板专属标识。"""
     if user.role == "teacher":
         head_classes = [c.name for c in db.query(Classroom).filter(Classroom.teacher_id == user.id).all()]
         subject_ids = [ct.class_id for ct in db.query(ClassTeacher).filter(ClassTeacher.teacher_id == user.id).all()]
@@ -1031,32 +1085,7 @@ def dashboard(db: Session, user: User) -> dict:
     else:
         head_classes = []
         subject_classes = []
-    identity = {"head_classes": head_classes, "subject_classes": subject_classes}
-
-    # 异常预警（可行动的洞察）：连续缺勤 / 成绩骤降 / 待处理请假
-    alerts = _build_alerts(db, user, class_ids, student_ids)
-
-    return {
-        "identity": identity,
-        "attendance": attendance,
-        "alerts": alerts,
-        "counts": {
-            "student": student_count,
-            "class": class_count,
-            "assignment": assignment_count,
-            "submission": submission_count,
-            "resource": resource_count,
-            "exam": exam_count,
-            "leave": leave_count,
-            "communication": comm_count,
-            "today_leave": today_leaves,
-        },
-        "leave_trend": trend,
-        "leave_details": leave_details,
-        "score_dist": dist,
-        "score_dist_by_exam": score_dist_by_exam,
-        "recent": recent,
-    }
+    return {"head_classes": head_classes, "subject_classes": subject_classes}
 
 
 def platform_overview(db: Session, user: User) -> dict:

@@ -20,6 +20,7 @@ from app.permissions import (
     get_teacher_class_ids,
     is_any_admin,
 )
+from app.utils import safe_append
 from app.services.student_account import build_student_user, student_account_conflict_detail
 from app.services.workbench.importer import (
     ROW_FAIL,
@@ -52,8 +53,9 @@ def download_student_template() -> StreamingResponse:
     wb = Workbook()
     ws = wb.active
     ws.title = "学生导入模板"
-    ws.append(["学号", "姓名", "性别", "班级", "专业", "出生日期", "家长姓名", "家长电话", "学生类型"])
-    ws.append(["2024001", "张三", "男", "2024级1班", "计算机", "2008-05-12", "张父", "13800000000", "通学生"])
+    # 走 safe_append（SEC2-01 约定：ws.append 是 Excel 写入的唯一例外通道，这里对齐它）
+    safe_append(ws, ["学号", "姓名", "性别", "班级", "专业", "出生日期", "家长姓名", "家长电话", "学生类型"])
+    safe_append(ws, ["2024001", "张三", "男", "2024级1班", "计算机", "2008-05-12", "张父", "13800000000", "通学生"])
     for col, w in enumerate([12, 10, 6, 14, 14, 12, 10, 14, 10], 1):
         ws.column_dimensions[ws.cell(1, col).column_letter].width = w
     buf = BytesIO()

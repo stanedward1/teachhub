@@ -6,7 +6,8 @@
 -- 说明：
 --   1. 临时关闭外键检查，批量删除，最后恢复
 --   2. 整体包裹在事务中，出错自动回滚，保证原子性
---   3. 覆盖所有业务表（含 assignment_attachments），无孤儿数据残留
+--   3. 覆盖所有业务表（含 assignment_attachments / 在线测验 4 张表），无孤儿数据残留
+--      ⚠️ 新增表时必须同步本文件的 DELETE 列表（见 docs/DEVELOPMENT.md §3.4）
 -- ============================================================
 
 USE teachhub;
@@ -52,6 +53,12 @@ DELETE FROM import_history;         -- 导入历史
 DELETE FROM resources;              -- 资源
 DELETE FROM exams;                  -- 试卷
 DELETE FROM operation_logs;         -- 操作日志
+
+-- 在线测验（2026-11-24 补；子表在前，虽然 FK 检查已关，仍保持语义顺序）
+DELETE FROM quiz_answers;           -- 逐题作答
+DELETE FROM quiz_attempts;          -- 作答记录
+DELETE FROM quiz_questions;         -- 题目
+DELETE FROM quizzes;                -- 测验
 
 -- ------------------------------------------------------------
 -- 4) 学生档案 + 学生账号

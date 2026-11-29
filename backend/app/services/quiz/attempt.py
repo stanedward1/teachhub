@@ -20,6 +20,7 @@ from app.models import QuizAnswer, QuizAttempt, Student
 from app.models.quiz import QUIZ_SUBJECTIVE_TYPES
 from app.pagination import paginate
 from app.services.quiz.common import (
+    answers_by_question,
     _attempt_out,
     _class_name,
     _ensure_open,
@@ -239,12 +240,7 @@ def my_result(db: Session, quiz_id: int, user) -> dict:
         return data
 
     questions = _questions_of(db, quiz.id)
-    answers = {
-        a.question_id: a
-        for a in db.execute(
-            select(QuizAnswer).where(QuizAnswer.attempt_id == attempt.id)
-        ).scalars()
-    }
+    answers = answers_by_question(db, attempt.id)
     for q in questions:
         a = answers.get(q.id)
         item = _question_out(q, with_answer=True)

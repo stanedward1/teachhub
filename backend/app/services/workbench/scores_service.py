@@ -361,8 +361,9 @@ def download_score_template() -> StreamingResponse:
     wb = Workbook()
     ws = wb.active
     ws.title = "成绩导入模板"
-    ws.append(["学号", "姓名", "科目", "成绩", "考试名称"])
-    ws.append(["2024001", "张三", "语文", "85", "期中考试"])
+    # 走 safe_append（SEC2-01 约定对齐：模板行虽是纯字面量，统一走唯一出口）
+    safe_append(ws, ["学号", "姓名", "科目", "成绩", "考试名称"])
+    safe_append(ws, ["2024001", "张三", "语文", "85", "期中考试"])
     for col, w in enumerate([12, 10, 10, 8, 14], 1):
         ws.column_dimensions[ws.cell(1, col).column_letter].width = w
     buf = BytesIO()

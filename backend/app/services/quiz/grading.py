@@ -15,6 +15,7 @@ from app.audit import audit
 from app.models import QuizAnswer, QuizAttempt, QuizQuestion, Student
 from app.models.quiz import QUIZ_SUBJECTIVE_TYPES
 from app.services.quiz.common import (
+    answers_by_question,
     _attempt_out,
     _clean,
     _ensure_teacher_access,
@@ -47,6 +48,85 @@ def judge(question: QuizQuestion, raw_answer) -> tuple[bool | None, float]:
     return ok, (full if ok else 0.0)
 
 
+def _validated_grades(grades: list, questions: dict, subjective: set) -> list[tuple]:
+    """校验判分 payload：逐项类型 / 主观题归属 / 分数钳位，返回 ``[(qid, score, comment)]``。
+
+    两段式（先整体校验、后统一落库）：任何一项非法直接 400，此时**尚未发生任何写
+    操作** —— 与原「边校验边写、失败靠不 commit 丢弃」的最终状态一致，但更干净。
+    得分按 ``[0, 题目分值]`` 钳位（服务层钳位，schema 不加 ge/le —— 与 RBT-82 同口径）。
+    """
+    items = []
+    for item in grades:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail="判分格式错误：每项应为对象")
+        qid = item.get("question_id")
+        if isinstance(qid, bool) or not isinstance(qid, int):
+            raise HTTPException(status_code=400, detail="判分格式错误：缺少 question_id")
+        if qid not in subjective:
+            raise HTTPException(status_code=400, detail=f"题目 {qid} 不是主观题，不能人工判分")
+        question = questions[qid]
+        full = float(question.score or 0)
+        raw = item.get("score", 0)
+        if isinstance(raw, bool):
+            raise HTTPException(status_code=400, detail="判分必须是数字")
+        try:
+            score = float(raw if raw not in (None, "") else 0)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="判分必须是数字")
+        score = max(0.0, min(score, full))  # 钳位：不超满分、不为负
+        items.append((qid, score, _clean(item.get("comment"))))
+    return items
+
+
+def _apply_subjective_grades(db: Session, attempt: QuizAttempt, answers: dict, subjective: set, items: list) -> None:
+    """先把所有主观题归零，再按 payload 覆盖 —— 这样「教师改低了某题分数」也能生效，
+    而不是只会累加。"""
+    for qid in subjective:
+        a = answers.get(qid)
+        if a is not None:
+            a.score = 0.0
+
+    for qid, score, comment in items:
+        answer_row = answers.get(qid)
+        if answer_row is None:
+            # 学生没答这道题、交卷时也没生成明细（理论上不会发生），补一行以免丢分
+            answer_row = QuizAnswer(
+                school_id=attempt.school_id,
+                attempt_id=attempt.id,
+                question_id=qid,
+                answer="",
+                is_correct=None,
+                score=0,
+            )
+            db.add(answer_row)
+            answers[qid] = answer_row
+        answer_row.score = score
+        # 主观题的 is_correct 交由「是否拿到满分」表达，不在这里判对错：
+        # 简答题「对/错」本身没有客观依据，硬判会给统计带来噪音
+        if comment:
+            answer_row.comment = comment
+
+
+def _attempt_section_scores(db: Session, attempt_id: int) -> tuple[float, float]:
+    """客观题 / 主观题分别求和（两个聚合只差 qtype 过滤方向），返回 ``(客观, 主观)``。"""
+    agg = select(func.coalesce(func.sum(QuizAnswer.score), 0)).join(
+        QuizQuestion, QuizQuestion.id == QuizAnswer.question_id
+    )
+    objective = db.scalar(
+        agg.where(
+            QuizAnswer.attempt_id == attempt_id,
+            QuizQuestion.qtype.notin_(tuple(QUIZ_SUBJECTIVE_TYPES)),
+        )
+    )
+    subjective_total = db.scalar(
+        agg.where(
+            QuizAnswer.attempt_id == attempt_id,
+            QuizQuestion.qtype.in_(tuple(QUIZ_SUBJECTIVE_TYPES)),
+        )
+    )
+    return float(objective or 0), float(subjective_total or 0)
+
+
 def grade_attempt(db: Session, quiz_id: int, attempt_id: int, payload: dict, user) -> dict:
     """教师给主观题判分（一次提交即最终判定，可重复调用覆盖）。
 
@@ -74,81 +154,12 @@ def grade_attempt(db: Session, quiz_id: int, attempt_id: int, payload: dict, use
     if not isinstance(grades, list):
         raise HTTPException(status_code=400, detail="判分格式错误：应为数组")
 
-    answers = {
-        a.question_id: a
-        for a in db.execute(
-            select(QuizAnswer).where(QuizAnswer.attempt_id == attempt.id)
-        ).scalars()
-    }
-
-    # 先把所有主观题归零，再按 payload 覆盖 —— 这样「教师改低了某题分数」也能生效，
-    # 而不是只会累加
-    for qid in subjective:
-        a = answers.get(qid)
-        if a is not None:
-            a.score = 0.0
-
-    for item in grades:
-        if not isinstance(item, dict):
-            raise HTTPException(status_code=400, detail="判分格式错误：每项应为对象")
-        qid = item.get("question_id")
-        if isinstance(qid, bool) or not isinstance(qid, int):
-            raise HTTPException(status_code=400, detail="判分格式错误：缺少 question_id")
-        if qid not in subjective:
-            raise HTTPException(status_code=400, detail=f"题目 {qid} 不是主观题，不能人工判分")
-        question = questions[qid]
-        full = float(question.score or 0)
-        raw = item.get("score", 0)
-        if isinstance(raw, bool):
-            raise HTTPException(status_code=400, detail="判分必须是数字")
-        try:
-            score = float(raw if raw not in (None, "") else 0)
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail="判分必须是数字")
-        score = max(0.0, min(score, full))  # 钳位：不超满分、不为负
-        answer_row = answers.get(qid)
-        if answer_row is None:
-            # 学生没答这道题、交卷时也没生成明细（理论上不会发生），补一行以免丢分
-            answer_row = QuizAnswer(
-                school_id=attempt.school_id,
-                attempt_id=attempt.id,
-                question_id=qid,
-                answer="",
-                is_correct=None,
-                score=0,
-            )
-            db.add(answer_row)
-            answers[qid] = answer_row
-        answer_row.score = score
-        # 主观题的 is_correct 交由「是否拿到满分」表达，不在这里判对错：
-        # 简答题「对/错」本身没有客观依据，硬判会给统计带来噪音
-        comment = _clean(item.get("comment"))
-        if comment:
-            answer_row.comment = comment
+    answers = answers_by_question(db, attempt.id)
+    items = _validated_grades(grades, questions, subjective)
+    _apply_subjective_grades(db, attempt, answers, subjective, items)
 
     db.flush()
-    objective = float(
-        db.scalar(
-            select(func.coalesce(func.sum(QuizAnswer.score), 0))
-            .join(QuizQuestion, QuizQuestion.id == QuizAnswer.question_id)
-            .where(
-                QuizAnswer.attempt_id == attempt.id,
-                QuizQuestion.qtype.notin_(tuple(QUIZ_SUBJECTIVE_TYPES)),
-            )
-        )
-        or 0
-    )
-    subjective_total = float(
-        db.scalar(
-            select(func.coalesce(func.sum(QuizAnswer.score), 0))
-            .join(QuizQuestion, QuizQuestion.id == QuizAnswer.question_id)
-            .where(
-                QuizAnswer.attempt_id == attempt.id,
-                QuizQuestion.qtype.in_(tuple(QUIZ_SUBJECTIVE_TYPES)),
-            )
-        )
-        or 0
-    )
+    objective, subjective_total = _attempt_section_scores(db, attempt.id)
     attempt.objective_score = objective
     attempt.subjective_score = subjective_total
     attempt.total_score = objective + subjective_total
@@ -196,12 +207,7 @@ def attempt_detail(db: Session, quiz_id: int, attempt_id: int, user) -> dict:
         raise HTTPException(status_code=404, detail="作答记录不存在")
 
     stu = db.get(Student, attempt.student_id)
-    answers = {
-        a.question_id: a
-        for a in db.execute(
-            select(QuizAnswer).where(QuizAnswer.attempt_id == attempt.id)
-        ).scalars()
-    }
+    answers = answers_by_question(db, attempt.id)
     items = []
     for q in _questions_of(db, quiz.id):
         a = answers.get(q.id)
