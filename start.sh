@@ -666,6 +666,23 @@ start_services_single() {
 
 # ---------- 主流程 ----------
 main() {
+  # 密钥轮换子命令（仅显式触发；正常启动绝不执行 —— 否则每次重启都会更换
+  # JWT 密钥把全体用户踢下线，并让库内 AI 凭证经历一次无谓的解密-重加密）。
+  # 用法：bash start.sh rotate-secrets [--dry-run] [--keep-jwt-secret] ...
+  if [ "${1:-}" = "rotate-secrets" ]; then
+    shift
+    local ROTATE_PY="$BACKEND_DIR/.venv/bin/python"
+    local ROTATE_SCRIPT="$SCRIPT_DIR/scripts/rotate_secrets.py"
+    if [ ! -x "$ROTATE_PY" ]; then
+      error "后端 venv 不存在（$ROTATE_PY）。先执行一次 bash start.sh --install-only 建好环境再轮换。"
+    fi
+    if [ ! -f "$ROTATE_SCRIPT" ]; then
+      error "轮换脚本不存在（$ROTATE_SCRIPT）。scripts/ 目录不进 git，需手动上传到线上。"
+    fi
+    info "执行密钥轮换（scripts/rotate_secrets.py）..."
+    exec "$ROTATE_PY" "$ROTATE_SCRIPT" "$@"
+  fi
+
   check_system_deps
   check_nodejs
   setup_database
