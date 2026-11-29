@@ -75,6 +75,20 @@
           题目（共 {{ questions.length }} 题，满分 {{ totalScore }} 分）
         </h3>
         <div class="spacer"></div>
+        <el-button v-if="!locked" @click="downloadTemplate">下载模板</el-button>
+        <el-upload
+          v-if="!locked"
+          :auto-upload="false"
+          :limit="1"
+          :show-file-list="false"
+          accept=".xlsx"
+          :on-change="(file) => doImport(file)"
+        >
+          <el-button :disabled="!isEdit" title="题目会追加进当前草稿；请先保存测验">导入题目</el-button>
+        </el-upload>
+        <el-button v-if="!locked && aiEnabled" type="warning" plain @click="openAiDialog">
+          AI 出题
+        </el-button>
         <el-dropdown v-if="!locked" @command="addQuestion">
           <el-button type="primary" plain>
             添加题目<el-icon class="el-icon--right"><ArrowDown /></el-icon>
@@ -216,6 +230,130 @@
         </el-collapse>
       </div>
     </div>
+
+    <!-- AI 出题弹窗：上传材料/图片 → 生成草稿 → 勾选后追加进编辑器（不直接写库） -->
+    <el-dialog v-model="aiDialog.visible" title="AI 出题" width="680px" :close-on-click-modal="false">
+      <el-alert
+        v-if="!aiDialog.results.length"
+        type="info"
+        :closable="false"
+        show-icon
+        title="上传一份教学材料（txt / docx / pdf 或图片），AI 将据此生成含标准答案的题目草稿"
+        description="每次生成消耗 1 次 AI 额度；生成结果先预览勾选，确认后才追加进本测验"
+        style="margin-bottom: 14px"
+      />
+      <template v-if="!aiDialog.results.length">
+        <el-upload
+          drag
+          :auto-upload="false"
+          :limit="1"
+          :on-change="(file) => (aiDialog.file = file)"
+          :on-remove="() => (aiDialog.file = null)"
+          accept=".txt,.md,.csv,.json,.log,.xml,.yml,.yaml,.docx,.pdf,image/*"
+        >
+          <el-icon style="font-size: 32px; color: var(--text-tertiary, #9ca3af)"><UploadFilled /></el-icon>
+          <div class="el-upload__text">拖拽材料到此处，或<em>点击选择文件</em></div>
+          <template #tip>
+            <div class="el-upload__tip">支持文本 / Word(.docx) / PDF / 图片；单文件不超过 20MB</div>
+          </template>
+        </el-upload>
+        <div style="margin-top: 12px; display: flex; align-items: center; gap: 10px">
+          <span class="hint">出题数量</span>
+          <el-input-number v-model="aiDialog.count" :min="1" :max="20" />
+          <span class="hint">难度</span>
+          <el-select v-model="aiDialog.difficulty" style="width: 150px">
+            <el-option label="均衡覆盖" value="balanced" />
+            <el-option label="基础为主" value="basic" />
+            <el-option label="中等为主" value="intermediate" />
+            <el-option label="较难为主" value="advanced" />
+          </el-select>
+        </div>
+        <div
+          style="
+            margin-top: 12px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+          "
+        >
+          <span class="hint">自定义题型分配</span>
+          <el-switch v-model="aiDialog.useTypeMix" />
+          <template v-if="aiDialog.useTypeMix">
+            <div
+              v-for="(label, key) in typeMixLabels"
+              :key="key"
+              style="display: flex; align-items: center; gap: 2px"
+            >
+              <span class="hint" style="margin-left: 0">{{ label }}</span>
+              <el-input-number v-model="aiDialog.typeMix[key]" :min="0" :max="20" style="width: 96px" />
+            </div>
+            <span class="hint">合计 {{ aiTypeMixSum }} / {{ aiDialog.count }}</span>
+          </template>
+        </div>
+        <el-alert
+          v-if="aiTypeMixInvalid"
+          type="error"
+          :closable="false"
+          show-icon
+          :title="`题型分配总和（${aiTypeMixSum}）须等于出题数量（${aiDialog.count}），请调整`"
+          style="margin-top: 10px"
+        />
+      </template>
+      <template v-else>
+        <el-alert
+          v-if="aiDialog.invalid.length"
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="`有 ${aiDialog.invalid.length} 题格式不合规已被丢弃（计入本次额度）`"
+          style="margin-bottom: 10px"
+        />
+        <el-checkbox
+          :model-value="aiDialog.selected.length === aiDialog.results.length"
+          :indeterminate="aiDialog.selected.length > 0 && aiDialog.selected.length < aiDialog.results.length"
+          @change="toggleAllAi"
+          >全选</el-checkbox
+        >
+        <div class="ai-q-list">
+          <div v-for="(q, qi) in aiDialog.results" :key="qi" class="ai-q-item">
+            <el-checkbox-group v-model="aiDialog.selected">
+              <el-checkbox :value="qi" />
+            </el-checkbox-group>
+            <div class="ai-q-body">
+              <div class="ai-q-title">
+                {{ qi + 1 }}. [{{ typeName[q.qtype] || q.qtype }} {{ q.score }}分] {{ q.content }}
+              </div>
+              <div v-if="q.options && q.options.length" class="ai-q-opts">
+                <span v-for="opt in q.options" :key="opt.key">{{ opt.key }}. {{ opt.text }}</span>
+              </div>
+              <div class="ai-q-ans">答案：{{ q.qtype === 'judge' ? (q.answer === 'A' ? '正确' : '错误') : q.answer }}</div>
+            </div>
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <template v-if="!aiDialog.results.length">
+          <el-button @click="aiDialog.visible = false">取消</el-button>
+          <el-button
+            type="primary"
+            :loading="aiDialog.generating"
+            :disabled="!aiDialog.file || aiTypeMixInvalid"
+            @click="startAiGenerate"
+            >生成题目</el-button
+          >
+        </template>
+        <template v-else>
+          <el-button @click="resetAiDialog">重新生成</el-button>
+          <el-button
+            type="primary"
+            :disabled="!aiDialog.selected.length"
+            @click="applyAiQuestions"
+            >追加选中的 {{ aiDialog.selected.length }} 道题</el-button
+          >
+        </template>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -232,8 +370,9 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { ArrowDown } from '@element-plus/icons-vue'
+import { ArrowDown, UploadFilled } from '@element-plus/icons-vue'
 import { quizApi, studentApi } from '../../api'
+import { downloadExcel } from '../../composables/useDownload'
 
 const route = useRoute()
 const router = useRouter()
@@ -261,6 +400,44 @@ const form = reactive({
 
 const questions = ref([])
 
+// ===== 题目导入 / AI 出题 =====
+// aiEnabled 是**本校 AI 功能开关**（平台开关 ∧ 本校开关 ∧ 凭证已配置，后端 /ai-status），
+// 学校没开启时教师端不渲染「AI 出题」按钮——这是需求要求，不是装饰。
+const aiEnabled = ref(false)
+const aiDialog = reactive({
+  visible: false,
+  file: null,
+  count: 5,
+  // 难度分布（可选）：balanced=均衡覆盖（后端缺省口径，不注入难度要求）
+  difficulty: 'balanced',
+  // 题型强制分配（可选）：开关默认关，开启后按各题型数量拼 "single:5,judge:3" 提交
+  useTypeMix: false,
+  typeMix: { single: 0, multiple: 0, judge: 0, fill: 0, short: 0 },
+  generating: false,
+  results: [],
+  invalid: [],
+  selected: [],
+})
+
+// 题型强制分配的中文标签（key 顺序即提交顺序，与后端 allowed 集合一一对应）
+const typeMixLabels = { single: '单选', multiple: '多选', judge: '判断', fill: '填空', short: '简答' }
+
+const aiTypeMixSum = computed(() =>
+  Object.values(aiDialog.typeMix).reduce((s, n) => s + (Number(n) || 0), 0)
+)
+// 总和 ≠ 出题数量时生成按钮禁用（后端也会 400，这里前置拦下省一次额度无关的往返）
+const aiTypeMixInvalid = computed(
+  () => aiDialog.useTypeMix && aiTypeMixSum.value !== aiDialog.count
+)
+
+const typeName = {
+  single: '单选题',
+  multiple: '多选题',
+  judge: '判断题',
+  fill: '填空题',
+  short: '简答题',
+}
+
 const locked = computed(() => isEdit.value && status.value !== 'draft')
 const totalScore = computed(() =>
   questions.value.reduce((s, q) => s + (Number(q.score) || 0), 0)
@@ -274,6 +451,13 @@ onMounted(async () => {
     /* 全局拦截器已提示；下拉为空时保存会被「请选择班级」拦下 */
   }
   if (isEdit.value) await loadQuiz()
+  // AI 开关独立获取：失败时按钮隐藏（宁可少一个入口，不可误点后 400）
+  try {
+    const st = await quizApi.aiStatus()
+    aiEnabled.value = !!st.enabled
+  } catch (e) {
+    aiEnabled.value = false
+  }
 })
 
 async function loadQuiz() {
@@ -495,6 +679,89 @@ function preview() {
   }
 }
 
+// ===== 题目导入（模板 Excel → 追加进当前草稿） =====
+function downloadTemplate() {
+  quizApi.importTemplate().then((res) => downloadExcel(res, '题目导入模板.xlsx'))
+}
+
+async function doImport(file) {
+  // 导入是服务端写库（追加进已保存的草稿），新建未保存的卷子没有 quiz_id
+  if (!isEdit.value) return ElMessage.info('请先保存为草稿，再导入题目')
+  if (file?.raw) {
+    const fd = new FormData()
+    fd.append('file', file.raw)
+    try {
+      const res = await quizApi.importQuestions(quizId.value, fd)
+      ;(res.questions || []).forEach((q) => questions.value.push(toEditable(q)))
+      ElMessage.success(`已导入 ${res.added} 道题，当前满分 ${res.total_score} 分`)
+    } catch (e) {
+      /* 拦截器已提示（含逐行校验失败的整体 400 文案） */
+    }
+  }
+}
+
+// ===== AI 出题 =====
+function openAiDialog() {
+  resetAiDialog()
+  aiDialog.visible = true
+}
+
+function resetAiDialog() {
+  aiDialog.file = null
+  aiDialog.count = 5
+  aiDialog.difficulty = 'balanced'
+  aiDialog.useTypeMix = false
+  aiDialog.typeMix = { single: 0, multiple: 0, judge: 0, fill: 0, short: 0 }
+  aiDialog.results = []
+  aiDialog.invalid = []
+  aiDialog.selected = []
+}
+
+async function startAiGenerate() {
+  if (!isEdit.value) {
+    aiDialog.visible = false
+    return ElMessage.info('请先保存为草稿，再使用 AI 出题')
+  }
+  if (!aiDialog.file?.raw) return ElMessage.warning('请先选择材料文件或图片')
+  aiDialog.generating = true
+  try {
+    const fd = new FormData()
+    fd.append('file', aiDialog.file.raw)
+    // difficulty 恒传（balanced 即后端缺省口径，行为与旧版一致）；
+    // type_mix 仅在开关开启且至少一个数量 > 0 时拼串，开关关 ⇒ 请求与旧版完全同形
+    const extra = { difficulty: aiDialog.difficulty }
+    if (aiDialog.useTypeMix && aiTypeMixSum.value > 0) {
+      extra.type_mix = Object.entries(aiDialog.typeMix)
+        .filter(([, n]) => Number(n) > 0)
+        .map(([k, n]) => `${k}:${n}`)
+        .join(',')
+    }
+    const res = await quizApi.aiGenerate(quizId.value, fd, aiDialog.count, extra)
+    aiDialog.results = res.questions || []
+    aiDialog.invalid = res.invalid || []
+    aiDialog.selected = aiDialog.results.map((_, i) => i)
+    if (!aiDialog.results.length) ElMessage.warning('AI 未生成可用题目，请重试或改用模板导入')
+  } catch (e) {
+    /* 拦截器已提示（额度不足 / 材料不合规 / 502 等） */
+  } finally {
+    aiDialog.generating = false
+  }
+}
+
+function toggleAllAi(checked) {
+  aiDialog.selected = checked ? aiDialog.results.map((_, i) => i) : []
+}
+
+function applyAiQuestions() {
+  const chosen = [...aiDialog.selected].sort((a, b) => a - b)
+  chosen.forEach((i) => questions.value.push(toEditable(aiDialog.results[i])))
+  ElMessage.success(`已追加 ${chosen.length} 道题`)
+  aiDialog.visible = false
+  // 追加后本地内容与后端不一致：提醒教师保存（保存走既有整卷 PUT，校验兜底）
+  if (!isEdit.value) return
+  ElMessage.info('题目已加入编辑器，记得点「保存」写入测验')
+}
+
 function esc(s) {
   return String(s ?? '').replace(
     /[&<>"']/g,
@@ -592,5 +859,37 @@ function buildPreviewHtml(data) {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
+}
+.ai-q-list {
+  max-height: 46vh;
+  overflow-y: auto;
+  margin-top: 10px;
+}
+.ai-q-item {
+  display: flex;
+  gap: 4px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--border-color, #e5e7eb);
+}
+.ai-q-body {
+  flex: 1;
+  min-width: 0;
+}
+.ai-q-title {
+  font-weight: 600;
+  line-height: 1.5;
+}
+.ai-q-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 4px 0 0 16px;
+  color: var(--text-secondary, #4b5563);
+  font-size: 13px;
+}
+.ai-q-ans {
+  margin: 4px 0 0 16px;
+  color: #dc2626;
+  font-size: 13px;
 }
 </style>
