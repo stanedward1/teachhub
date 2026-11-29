@@ -8,6 +8,7 @@ TeachHub 将**上机作业提交平台**、**班级日志管理系统**、**教�
 
 | 文档 | 说明 |
 | ---- | ---- |
+| [docs/USER-GUIDE.md](docs/USER-GUIDE.md) | **用户使用文档**：学生端 / 教师端 / 管理员 / 移动端操作指南，AI 功能说明与常见问题 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构设计：技术栈、目录结构、权限模型、数据模型、多租户隔离、部署架构、可观测性、设计决策 |
 | [docs/API.md](docs/API.md) | 接口文档：全量后端接口清单（**158 条业务接口 + 7 条非 `/api` 路由**，方法 + 路径 + 权限 + 约定） |
 | [docs/ER-DIAGRAM.md](docs/ER-DIAGRAM.md) | 数据库 ER 图：全量 **43 张表**、外键删除策略分层、软关联说明 |
