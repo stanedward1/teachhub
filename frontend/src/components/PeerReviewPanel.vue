@@ -19,7 +19,9 @@
           <span v-if="t.deadline" class="task-meta">作业截止 {{ t.deadline }}</span>
           <el-tag v-if="t.status === 'submitted'" type="success" size="small">已点评</el-tag>
         </div>
-        <div class="task-content">{{ preview(t.content) }}</div>
+        <!-- 与 SubmissionDetail 同款 Markdown 渲染：图片/加粗等正常显示（DOMPurify 白名单过滤） -->
+        <Markdown v-if="t.content" :content="t.content" class="task-content" />
+        <div v-else class="task-content task-no-content">（仅上传附件）</div>
         <a v-if="t.filepath" class="task-file" :href="'/uploads/' + t.filepath" target="_blank">
           附件：{{ t.filename || '下载' }}
         </a>
@@ -88,6 +90,7 @@
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { homeworkApi } from '../api'
+import Markdown from './Markdown.vue'
 
 /**
  * 学生端作品互评面板（docs/ARCH-2026-11-28-PEER-REVIEW.md §5）。
@@ -105,11 +108,6 @@ const tasks = ref([])
 const received = ref(null)
 const forms = reactive({})
 const submittingId = ref(null)
-
-function preview(content) {
-  const text = (content || '').replace(/[#*`>\-[\]]/g, '').trim()
-  return text.length > 120 ? text.slice(0, 120) + '……' : text || '（仅上传附件）'
-}
 
 async function load() {
   try {
@@ -203,7 +201,9 @@ defineExpose({ reload: load })
   margin-top: 8px;
   font-size: 13px;
   color: #374151;
-  white-space: pre-wrap;
+}
+.task-no-content {
+  color: #9ca3af;
 }
 .task-file {
   display: inline-block;
