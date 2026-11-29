@@ -24,6 +24,12 @@
   且**全部** submitted，未解锁 → 409；
 - 补分两边同时补（reviewer 缺口 + 作品收评缺口，两步独立执行），可用参与者不足时
   尽力而为并记 warning。
+
+增量补分配（supplement round，docs/ARCH-2026-11-29-PEER-REVIEW-SUPPLEMENT.md）：
+- ``assign_peer_reviews`` **幂等化**：已有分配时不再 409，而是把分配后才提交的学生
+  纳入本轮（补分配）；无新学生时 200 幂等返回；
+- ``is_supplement`` 标记追加义务：解锁核算**只统计 False** 的行 —— 给已完成者追加的
+  补评任务（True）不回锁；迟交学生「评别人」的任务（False）计入其解锁门槛。
 """
 import logging
 import random
@@ -225,7 +231,12 @@ def _rebalance(db: Session, assignment: Assignment, banned_pairs=None) -> None:
         sub_count[pair[1]] += 1
 
     def _create(reviewer: Student, sid) -> None:
-        """新插一条 assigned 行（仅用于无任何历史行的组合）并同步计数。"""
+        """新插一条 assigned 行（仅用于无任何历史行的组合）并同步计数。
+
+        is_supplement 口径（ARCH-2026-11-29 §3.4）：该评审者有效任务数已达 n_eff
+        （首轮契约已满）时，本行是补分追加义务 → True（不回锁已完成者）；
+        否则是其核心缺口 → False（计入解锁门槛）。
+        """
         db.add(
             PeerReview(
                 assignment_id=assignment.id,
@@ -234,6 +245,7 @@ def _rebalance(db: Session, assignment: Assignment, banned_pairs=None) -> None:
                 # 🔴 租户铁律：school_id 显式取被评作品的归属，禁止落 NULL
                 school_id=sub_by_student[owner_of_sub[sid].id].school_id,
                 status=STATUS_ASSIGNED,
+                is_supplement=reviewer_count.get(reviewer.id, 0) >= n_eff,
             )
         )
         pair = (reviewer.id, sid)
@@ -335,6 +347,9 @@ def _ensure_unlocked(db: Session, student_id: int, assignment_id: int) -> dict:
             PeerReview.assignment_id == assignment_id,
             PeerReview.reviewer_student_id == student_id,
             PeerReview.status.in_(_EFFECTIVE_STATUSES),
+            # 🔴 补评行（is_supplement）不计入解锁门槛（ARCH-2026-11-29 §3.3）：
+            # 给已完成者追加的补评任务不得把他们重新锁上。
+            PeerReview.is_supplement.is_(False),
         )
         .all()
     )
@@ -342,7 +357,19 @@ def _ensure_unlocked(db: Session, student_id: int, assignment_id: int) -> dict:
     done = sum(1 for r in rows if r.status == STATUS_SUBMITTED)
     if total == 0 or done < total:
         if total == 0:
-            detail = "互评未解锁：暂无分配给你的互评任务（可能该作业未开启互评）"
+            opened = (
+                db.query(PeerReview.id)
+                .filter(PeerReview.assignment_id == assignment_id)
+                .first()
+            )
+            if opened:
+                # 方案 A 文案修正：分配后才提交的学生（未纳入本轮）不再误报「未开启互评」
+                detail = (
+                    "本轮互评分配已完成，你的提交未纳入本轮分配；"
+                    "请提醒教师再次点击「发起分配」补充分配"
+                )
+            else:
+                detail = "互评未解锁：暂无分配给你的互评任务（可能该作业未开启互评）"
         else:
             detail = f"互评未解锁：需先完成全部互评任务才能查看（已完成 {done}/{total}）"
         raise HTTPException(status_code=409, detail=detail)
@@ -366,6 +393,8 @@ def peer_avg_for_student(db: Session, submission_id: int, student_id: int) -> fl
             PeerReview.assignment_id == sub.assignment_id,
             PeerReview.reviewer_student_id == student_id,
             PeerReview.status.in_(_EFFECTIVE_STATUSES),
+            # 与 _ensure_unlocked 同口径：补评行不计入解锁核算（ARCH-2026-11-29 §3.3）
+            PeerReview.is_supplement.is_(False),
         )
         .all()
     )
@@ -401,7 +430,11 @@ def peer_avg_score_map(db: Session, submission_ids: list[int]) -> dict[int, floa
 def assign_peer_reviews(db: Session, assignment_id: int, payload: dict, user) -> dict:
     """教师发起互评分配（随机环形错位，固定种子可重现 —— 设计 §1.3）。
 
-    - 409：已存在分配轮次 / 参与人数不足（≤2 人已提交）；
+    **幂等化（ARCH-2026-11-29 §3.1）**：该作业已有分配时不再 409，而是进入
+    ``_supplement_assign`` 增量补分配——把分配后才提交的学生纳入本轮；
+    没有新学生时 200 幂等返回。首轮分配逻辑原样保留。
+
+    - 409：参与人数不足（≤2 人已提交）/ 并发双击撞唯一约束；
     - N 降级：N_eff = min(N, 参与人数 - 1)；
     - 性质：每 reviewer 恰好 N_eff 份（不含本人）、每作品恰好收 N_eff 份、环形覆盖
       整班无小圈子；``random.Random(f"peer-review:{assignment_id}")`` 固定种子保证
@@ -409,7 +442,8 @@ def assign_peer_reviews(db: Session, assignment_id: int, payload: dict, user) ->
     - ``uq_peer_review_round`` 唯一约束兜底并发双击（撞键转 409）。
 
     Returns:
-        ``{assigned, reviewers, per_submission, effective_n, downgraded}``
+        ``{assigned, reviewers, per_submission, effective_n, downgraded}``；
+        补分配路径另含 ``{supplemented, new_students, message}``。
     """
     a = db.get(Assignment, assignment_id)
     if not a:
@@ -435,14 +469,15 @@ def assign_peer_reviews(db: Session, assignment_id: int, payload: dict, user) ->
     # 🔴 预检必须 skip_tenant_filter（与 _find_excellent_of_submission 同口径）：
     # 唯一约束是全局的，NULL/他校归属的历史行租户过滤看不见，预检放行后 INSERT
     # 照样撞键，用户会拿到无法自救的 409「数据冲突」。
-    existing = (
-        db.query(PeerReview.id)
+    existing_rows = (
+        db.query(PeerReview)
         .execution_options(skip_tenant_filter=True)
         .filter(PeerReview.assignment_id == assignment_id)
-        .first()
+        .all()
     )
-    if existing:
-        raise HTTPException(status_code=409, detail="该作业已发起互评分配，不能重复发起")
+    if existing_rows:
+        # 幂等化：已有分配 → 增量补分配（ARCH-2026-11-29 §3.2）
+        return _supplement_assign(db, a, n, user, existing_rows)
 
     participants, sub_by_student = _participants(db, a)
     k = len(participants)
@@ -469,6 +504,7 @@ def assign_peer_reviews(db: Session, assignment_id: int, payload: dict, user) ->
                     # 🔴 租户铁律：显式取被评作品的 school_id（超管上下文不落 NULL）
                     school_id=tsub.school_id,
                     status=STATUS_ASSIGNED,
+                    # 首轮分配全部是核心义务（is_supplement 默认 False）
                 )
             )
     db.add_all(rows)
@@ -484,15 +520,167 @@ def assign_peer_reviews(db: Session, assignment_id: int, payload: dict, user) ->
     try:
         db.commit()
     except IntegrityError:
-        # 并发兜底：教师双击时两个请求都可能通过预检，唯一约束拦下第二个
+        # 并发兜底：教师双击时两个请求都可能通过预检，唯一约束拦下第二个；
+        # 幂等化后第二次点击本应无害，撞键说明两请求同时在写 —— 刷新重试即可
         db.rollback()
-        raise HTTPException(status_code=409, detail="该作业已发起互评分配，不能重复发起")
+        raise HTTPException(status_code=409, detail="本次操作与并发请求冲突，请刷新后重试")
     return {
         "assigned": n_eff * k,
         "reviewers": k,
         "per_submission": n_eff,
         "effective_n": n_eff,
         "downgraded": n_eff < n,
+    }
+
+
+def _supplement_assign(
+    db: Session, a: Assignment, n: int, user, existing_rows: list[PeerReview]
+) -> dict:
+    """增量补分配（ARCH-2026-11-29 §3.2）：把分配后才提交的学生纳入本轮。
+
+    对每个新学生 X（已提交、在籍、本班，但无任何首轮任务行）：
+
+    1. X **评别人**（``is_supplement=False``，X 的核心义务）：从现时点参与者作品池
+       挑 ``n_x_eff = min(n, |P|-1)`` 份，优先收评数最少的作品（顺带平衡全班收评数）；
+    2. **X 的作品找补评人**（``is_supplement=True``）：候选 =
+       「首轮任务行非空且全部 submitted」的参与者 —— 绝不选未完成者（不推迟任何人的
+       解锁）；按现有补评行数升序挑选；候选不足尽力而为，0 人时该作品本轮不补评。
+
+    固定种子可重现；banned（失效行）组合不复活不复用；school_id 显式取作品归属。
+    """
+    participants, sub_by_student = _participants(db, a)
+    k = len(participants)
+    base = {
+        "reviewers": k,
+        "per_submission": n,
+        "effective_n": min(n, max(k - 1, 0)),
+        "downgraded": min(n, max(k - 1, 0)) < n,
+        "supplemented": 0,
+        "new_students": 0,
+    }
+    if k <= 2:
+        return {**base, "assigned": 0, "message": "已提交人数不足（≤2），无法补充分配"}
+
+    first_round_reviewers = {
+        r.reviewer_student_id for r in existing_rows if not r.is_supplement
+    }
+    new_students = [p for p in participants if p.id not in first_round_reviewers]
+    if not new_students:
+        return {
+            **base,
+            "assigned": 0,
+            "message": "没有新提交的学生需要补充分配",
+        }
+
+    effective = [r for r in existing_rows if r.status in _EFFECTIVE_STATUSES]
+    reviewer_count = Counter(r.reviewer_student_id for r in effective)
+    sub_count = Counter(r.submission_id for r in effective)
+    # 全量行的 (reviewer, submission) 都视为占用：失效行物理存在，同组合 INSERT 必撞键
+    occupied = {(r.reviewer_student_id, r.submission_id) for r in existing_rows}
+    # 失效组合不复活不复用（与 _rebalance 的 banned_pairs 口径一致）
+    banned_pairs = {
+        (r.reviewer_student_id, r.submission_id)
+        for r in existing_rows
+        if r.status == STATUS_INVALIDATED
+    }
+
+    # 可为迟交者作品补评的候选：首轮任务非空且全部 submitted（不推迟任何人的解锁）
+    first_rows_by_reviewer: dict[int, list[PeerReview]] = {}
+    for r in effective:
+        if not r.is_supplement:
+            first_rows_by_reviewer.setdefault(r.reviewer_student_id, []).append(r)
+    supplement_load = Counter(r.reviewer_student_id for r in effective if r.is_supplement)
+    eligible_supplementers = [
+        p
+        for p in participants
+        if p.id in first_rows_by_reviewer
+        and all(r.status == STATUS_SUBMITTED for r in first_rows_by_reviewer[p.id])
+    ]
+    eligible_supplementers.sort(key=lambda p: (supplement_load.get(p.id, 0), p.id))
+
+    n_x_eff = _effective_n_for(n, k)
+    rng = random.Random(f"peer-review-supp:{a.id}:{len(existing_rows)}")
+
+    added_tasks = 0
+    added_supplements = 0
+    shortfall = 0
+    for x in new_students:
+        # ① X 评别人（核心义务）：优先收评数最少的作品，banned/占用组合排除
+        others = [p for p in participants if p.id != x.id]
+        rng.shuffle(others)
+        others.sort(key=lambda p: (sub_count.get(sub_by_student[p.id].id, 0), p.id))
+        for target in others[:n_x_eff]:
+            tsub = sub_by_student[target.id]
+            db.add(
+                PeerReview(
+                    assignment_id=a.id,
+                    submission_id=tsub.id,
+                    reviewer_student_id=x.id,
+                    school_id=tsub.school_id,
+                    status=STATUS_ASSIGNED,
+                    is_supplement=False,
+                )
+            )
+            occupied.add((x.id, tsub.id))
+            reviewer_count[x.id] += 1
+            sub_count[tsub.id] += 1
+            added_tasks += 1
+
+        # ② X 的作品找补评人（追加义务，不回锁）
+        x_sub = sub_by_student[x.id]
+        need = n_x_eff
+        for z in eligible_supplementers:
+            if need <= 0:
+                break
+            if z.id == x.id or (z.id, x_sub.id) in occupied or (z.id, x_sub.id) in banned_pairs:
+                continue
+            db.add(
+                PeerReview(
+                    assignment_id=a.id,
+                    submission_id=x_sub.id,
+                    reviewer_student_id=z.id,
+                    school_id=x_sub.school_id,
+                    status=STATUS_ASSIGNED,
+                    is_supplement=True,
+                )
+            )
+            occupied.add((z.id, x_sub.id))
+            reviewer_count[z.id] += 1
+            sub_count[x_sub.id] += 1
+            supplement_load[z.id] += 1
+            added_supplements += 1
+            need -= 1
+        shortfall += need
+
+    audit(
+        db,
+        user,
+        "assign_peer_reviews",
+        target=f"作业#{a.id}",
+        detail=(
+            f"补充分配：{len(new_students)} 名新提交学生各 {n_x_eff} 份任务，"
+            f"作品补评 {added_supplements} 份"
+        ),
+        class_id=a.class_id,
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        # 并发兜底：两个补分配请求同时通过预检，唯一约束拦下第二个
+        db.rollback()
+        raise HTTPException(status_code=409, detail="本次补分配与并发操作冲突，请刷新后重试")
+    message = None
+    if shortfall:
+        message = (
+            f"部分作品补评不足（缺 {shortfall} 份）：已完成首轮互评的学生不足，"
+            "可稍后再次点击发起分配"
+        )
+    return {
+        **base,
+        "assigned": added_tasks,
+        "supplemented": added_supplements,
+        "new_students": len(new_students),
+        "message": message,
     }
 
 
@@ -581,12 +769,30 @@ def peer_review_progress(db: Session, assignment_id: int, user) -> dict:
         {"submission_id": sid, "received": received.get(sid, 0)}
         for (sid,) in subs
     ]
+
+    # 晚于分配提交的学生（方案 A，ARCH-2026-11-29 §3.5）：当前已提交但在首轮分配
+    # 池之外 —— 用**全量行**统计首轮评审者（仅剩失效行的首轮评审者不算晚交）。
+    all_rows = (
+        db.query(PeerReview)
+        .filter(PeerReview.assignment_id == assignment_id)
+        .all()
+    )
+    first_round_reviewers = {
+        r.reviewer_student_id for r in all_rows if not r.is_supplement
+    }
+    participants, _ = _participants(db, a)
+    late = [p for p in participants if p.id not in first_round_reviewers]
+    late_map = batch_student_map(db, [p.id for p in late]) if late else {}
+    late_submitted = [
+        {"id": p.id, "name": (late_map.get(p.id) or {}).get("name")} for p in late
+    ]
     return {
         "total_reviewers": total_reviewers,
         "done_reviewers": done_reviewers,
         "completion_rate": completion_rate,
         "pending": pending,
         "per_submission": per_submission,
+        "late_submitted": late_submitted,
     }
 
 
@@ -706,7 +912,9 @@ def invalidate_reviews_of_submission(db: Session, submission_id: int) -> int:
 def my_peer_reviews(db: Session, user) -> dict:
     """学生的互评任务列表（作者匿名：不含被评者姓名 —— 约定 7）。
 
-    只返回**有效**行（invalidated 不展示）；进度与解锁态一并搭车返回。
+    只返回**有效**行（invalidated 不展示），补评任务（is_supplement）一并展示并
+    带 ``is_supplement`` 标记供前端渲染徽标；进度与解锁态**只统计首轮行**
+    （补评不计入解锁门槛 —— ARCH-2026-11-29 §3.3）。
     """
     stu = _get_student_or_404(db, user)
     rows = (
@@ -718,8 +926,9 @@ def my_peer_reviews(db: Session, user) -> dict:
         .order_by(PeerReview.id.desc())
         .all()
     )
-    done = sum(1 for r in rows if r.status == STATUS_SUBMITTED)
-    total = len(rows)
+    core_rows = [r for r in rows if not r.is_supplement]
+    done = sum(1 for r in core_rows if r.status == STATUS_SUBMITTED)
+    total = len(core_rows)
     progress = {
         "done": done,
         "total": total,
@@ -755,6 +964,8 @@ def my_peer_reviews(db: Session, user) -> dict:
                 "content": s.content if s else None,
                 "filename": s.filename if s else None,
                 "filepath": s.filepath if s else None,
+                # 补评任务标记（前端渲染「补评任务」徽标；False 时前端不特殊展示）
+                "is_supplement": bool(r.is_supplement),
                 # 🔴 匿名口径：绝不返回被评者姓名/学号等任何身份线索
             }
         )

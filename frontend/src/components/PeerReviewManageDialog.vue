@@ -27,6 +27,16 @@
         <span class="assign-tip">
           已分配 {{ progress.total_reviewers }} 名互评人，完成率 {{ progress.completion_rate }}%
         </span>
+        <el-button
+          v-if="lateCount > 0"
+          type="primary"
+          size="small"
+          :loading="assigning"
+          style="margin-left: 12px"
+          @click="assign"
+        >
+          补充分配（{{ lateCount }} 人晚于分配提交）
+        </el-button>
       </template>
     </div>
 
@@ -54,6 +64,20 @@
         >
           {{ p.name }}（{{ p.done }}/{{ p.total }}）
         </el-tag>
+      </div>
+      <!-- 晚于分配提交的学生（ARCH-2026-11-29 §3.5）：点上方「补充分配」纳入本轮 -->
+      <div v-if="lateCount > 0" class="pending-box">
+        <span class="pending-label">晚于分配提交：</span>
+        <el-tag
+          v-for="s in progress.late_submitted"
+          :key="s.id"
+          size="small"
+          type="danger"
+          style="margin-right: 6px"
+        >
+          {{ s.name }}
+        </el-tag>
+        <span class="assign-tip">点击「补充分配」即可将其纳入本轮互评</span>
       </div>
       <div class="per-sub">
         <span class="pending-label">每份作品收评数：</span>
@@ -122,7 +146,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import PaginationBar from './PaginationBar.vue'
 import { homeworkApi } from '../api'
@@ -153,8 +177,12 @@ const progress = ref({
   completion_rate: 0,
   pending: [],
   per_submission: [],
+  late_submitted: [],
 })
 const detail = ref({ items: [], total: 0 })
+
+// 晚于分配提交的学生数（ARCH-2026-11-29 §3.5）：> 0 时显示「补充分配」按钮
+const lateCount = computed(() => (progress.value.late_submitted || []).length)
 
 async function load() {
   page.value = 1
@@ -176,6 +204,7 @@ async function loadProgress() {
       completion_rate: 0,
       pending: [],
       per_submission: [],
+      late_submitted: [],
     }
     assigned.value = false
   }
@@ -200,27 +229,43 @@ async function loadDetail() {
 }
 
 async function assign() {
+  const isSupplement = lateCount.value > 0
+  const confirmText = isSupplement
+    ? `将把 ${lateCount.value} 名晚于分配提交的同学纳入本轮互评（每人 ${n.value} 份任务，其作品由已完成互评的同学补评）。确认补充分配？`
+    : `将为已提交的同学随机分配互评任务（每人 ${n.value} 份，人数不足时自动降级）。确认发起？`
   try {
-    await ElMessageBox.confirm(
-      `将为已提交的同学随机分配互评任务（每人 ${n.value} 份，人数不足时自动降级）。确认发起？`,
-      '确认发起互评',
-      { type: 'warning' }
-    )
+    await ElMessageBox.confirm(confirmText, isSupplement ? '确认补充分配' : '确认发起互评', {
+      type: 'warning',
+    })
   } catch (e) {
     return // 用户取消
   }
   assigning.value = true
   try {
     const res = await homeworkApi.assignPeerReviews(props.assignmentId, { n: n.value })
-    ElMessage.success(
-      `分配完成：${res.reviewers} 名同学每人 ${res.effective_n} 份` +
-        (res.downgraded ? '（参与人数不足已自动降级）' : '')
-    )
+    if (res.new_students != null) {
+      // 补分配路径（ARCH-2026-11-29 §3.2）
+      if (res.new_students === 0) {
+        ElMessage.info(res.message || '没有新提交的学生需要补充分配')
+      } else {
+        ElMessage.success(
+          `补充分配完成：${res.new_students} 名新提交学生各获得 ${res.effective_n} 份任务` +
+            (res.supplemented > 0 ? `，作品补评 ${res.supplemented} 份` : '') +
+            (res.message ? `。${res.message}` : '')
+        )
+      }
+    } else {
+      // 首轮分配路径
+      ElMessage.success(
+        `分配完成：${res.reviewers} 名同学每人 ${res.effective_n} 份` +
+          (res.downgraded ? '（参与人数不足已自动降级）' : '')
+      )
+    }
     assigned.value = true
     await load()
     emit('refresh')
   } catch (e) {
-    // 失败原因（重复发起 409 / 人数不足 409 / N 非法 400）由全局拦截器提示
+    // 失败原因（并发冲突 409 / 人数不足 409 / N 非法 400）由全局拦截器提示
   } finally {
     assigning.value = false
   }

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -153,6 +153,11 @@ class PeerReview(Base):
     # 🔴 显式取 submission.school_id，禁止落 NULL（见类 docstring）
     school_id = Column(Integer, ForeignKey("schools.id", name="fk_peer_reviews_school_id"), nullable=True, index=True)
     status = Column(String(20), nullable=False, default="assigned", server_default="assigned")  # assigned / submitted / invalidated
+    # 🔴 是否「首轮契约之外的追加义务」（增量补分配，ARCH-2026-11-29 §2）：
+    # 唯一用途是解锁核算——_ensure_unlocked 只统计 False 的行。迟交学生「评别人」的
+    # 行为 False（计入其解锁门槛）；已完成者「评迟交者作品」的补评行为 True
+    # （做完即可、不做不回锁——否则先交的人会被后交的人重新锁上）。
+    is_supplement = Column(Boolean, nullable=False, default=False, server_default="0")
     score = Column(Integer)  # 0~100 整数，service 层 _clamp_peer_score 写入前钳位
     comment = Column(Text)  # 评语，可选，≤1000 字（PEER_REVIEW_COMMENT_MAX_CHARS）
     submitted_at = Column(DateTime)  # 提交时间（assigned 行为 NULL）

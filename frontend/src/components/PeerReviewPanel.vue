@@ -15,7 +15,8 @@
     <div v-if="tasks.length" class="task-list">
       <div v-for="t in tasks" :key="t.id" class="task-item">
         <div class="task-head">
-          <el-tag size="small" type="info">匿名同学的作品</el-tag>
+          <el-tag v-if="t.is_supplement" size="small" type="warning">补评任务</el-tag>
+          <el-tag v-else size="small" type="info">匿名同学的作品</el-tag>
           <span v-if="t.deadline" class="task-meta">作业截止 {{ t.deadline }}</span>
           <el-tag v-if="t.status === 'submitted'" type="success" size="small">已点评</el-tag>
         </div>
