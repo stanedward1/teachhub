@@ -9,6 +9,8 @@
 | ``grading`` | 客观题判分纯函数 ``judge`` + 主观题人工判分 + 答卷详情 |
 | ``attempt`` | 学生侧作答三连（取卷 / 交卷 / 看结果）+ 教师侧交卷列表 |
 | ``stats``   | 统计（百分制换算 + 五段分布 + 逐题正确率） |
+| ``bulk``    | 题目批量导入：模板下载 + Excel 追加导入（原子，仅草稿） |
+| ``ai_gen``  | AI 出题：上传材料 → 生成题目草稿（含答案，**不写库**） |
 
 依赖方向是单向的：``common`` ← 其余四个，``grading`` ← ``attempt``。没有循环导入，
 也没有任何模块反向 import router。
@@ -42,6 +44,10 @@ from app.services.quiz.attempt import (
     student_paper,
     submit_quiz,
 )
+from app.services.quiz.bulk import (
+    download_question_template,
+    import_questions,
+)
 from app.services.quiz.crud import (
     close_quiz,
     create_quiz,
@@ -51,6 +57,7 @@ from app.services.quiz.crud import (
     publish_quiz,
     update_quiz,
 )
+from app.services.quiz.ai_gen import ai_status, generate_draft
 from app.services.quiz.grading import attempt_detail, grade_attempt, judge
 from app.services.quiz.stats import quiz_stats
 
@@ -67,6 +74,11 @@ __all__ = [
     "attempt_detail",
     "grade_attempt",
     "quiz_stats",
+    # 题目导入 / AI 出题
+    "download_question_template",
+    "import_questions",
+    "ai_status",
+    "generate_draft",
     # 学生侧
     "student_paper",
     "submit_quiz",

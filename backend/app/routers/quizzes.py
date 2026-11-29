@@ -10,7 +10,9 @@
 - ``/api/quizzes/{id}/stats``      教师：统计
 - ``/api/quizzes/{id}/start|submit|result``  学生：作答三连
 """
-from fastapi import APIRouter, Depends, Query
+from typing import Literal
+
+from fastapi import APIRouter, Depends, File, Query, UploadFile
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -54,6 +56,20 @@ def create_quiz(
     payload: QuizCreateIn, user=Depends(require_teacher), db: Session = Depends(get_db)
 ):
     return quiz_service.create_quiz(db, _payload_dict(payload), user)
+
+
+# ⚠️ 下面两个**静态路径**必须注册在 `GET /{quiz_id}` 之前：FastAPI 的动态段
+# `/{quiz_id}` 会先按字符串匹配上（随后参数校验 422），不会回落到后注册的路由。
+@router.get("/import-template")
+def question_template(_=Depends(require_teacher)):
+    """题目导入模板下载（教师）。"""
+    return quiz_service.download_question_template()
+
+
+@router.get("/ai-status")
+def quiz_ai_status(user=Depends(require_teacher), db: Session = Depends(get_db)):
+    """本校 AI 出题功能是否可用（教师端「AI 出题」按钮的渲染依据）。"""
+    return quiz_service.ai_status(db, user)
 
 
 @router.get("/{quiz_id}")
@@ -119,6 +135,38 @@ def grade_attempt(
 @router.get("/{quiz_id}/stats")
 def quiz_stats(quiz_id: int, user=Depends(require_teacher), db: Session = Depends(get_db)):
     return quiz_service.quiz_stats(db, quiz_id, user)
+
+
+@router.post("/{quiz_id}/questions/import")
+def import_questions(
+    quiz_id: int,
+    file: UploadFile = File(...),
+    user=Depends(require_teacher),
+    db: Session = Depends(get_db),
+):
+    """按模板 Excel 批量导入题目（追加进草稿测验；任一行非法则整体 400、零写入）。"""
+    return quiz_service.import_questions(db, quiz_id, user, file)
+
+
+@router.post("/{quiz_id}/questions/ai-generate")
+def ai_generate_questions(
+    quiz_id: int,
+    file: UploadFile = File(...),
+    count: int = Query(5, ge=1, le=20),
+    # 难度分布（可选）：balanced=不注入难度要求（缺省，保持现状）；非法值由
+    # Literal 校验自动 422，与 count 的 Query 校验口径一致
+    difficulty: Literal["balanced", "basic", "intermediate", "advanced"] = Query("balanced"),
+    # 题型强制分配串（可选，如 "single:5,judge:3,fill:2"）：逗号分隔、总和须等于
+    # count，违规由 service 层 _parse_type_mix 400（中文 detail）
+    type_mix: str | None = Query(None),
+    user=Depends(require_teacher),
+    db: Session = Depends(get_db),
+):
+    """上传材料/图片 → AI 生成题目草稿（含答案；只返回草稿不写库，消耗 1 次 AI 额度）。
+
+    ``difficulty``：难度分布；``type_mix``：题型强制分配串（缺省不传=温和建议，现状不变）。
+    """
+    return quiz_service.generate_draft(db, quiz_id, user, file, count, difficulty, type_mix)
 
 
 # ---------------- 学生侧 ----------------

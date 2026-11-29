@@ -19,7 +19,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models import Classroom, Quiz, QuizAttempt, QuizQuestion, Student
+from app.models import Classroom, Quiz, QuizAnswer, QuizAttempt, QuizQuestion, Student
 from app.permissions import get_student_by_account, is_any_admin, is_teacher_class_owner
 
 logger = logging.getLogger("teachhub.quiz")
@@ -29,6 +29,22 @@ _QTYPES = ("single", "multiple", "judge", "fill", "short")
 _CHOICE_TYPES = ("single", "multiple", "judge")
 # 判断题选项由后端固定生成：走与选择题完全相同的判分路径，避免多一套 if 分支
 _JUDGE_OPTIONS = [{"key": "A", "text": "正确"}, {"key": "B", "text": "错误"}]
+
+# 判断题答案别名 → **规范字母**（单一来源，Excel 导入 bulk 与 AI 出题 ai_gen 共用）。
+# 键口径：ascii 键一律小写（"a"/"x"），中文/符号键原样；值是 build_question 的
+# 判断题内部口径 A=正确 / B=错误（``_norm_choice`` 只保留字母，中文必须先归一，
+# 否则 400）。查找前先 ``strip``，ascii 再 ``lower``，中文原样。
+JUDGE_ANSWER_ALIASES = {
+    "正确": "A",
+    "对": "A",
+    "√": "A",
+    "a": "A",
+    "错误": "B",
+    "错": "B",
+    "×": "B",
+    "x": "B",
+    "b": "B",
+}
 
 
 # ---------------- 归一化（纯函数，无 db 依赖） ----------------
@@ -134,6 +150,16 @@ def _questions_of(db: Session, quiz_id: int) -> list[QuizQuestion]:
             .order_by(QuizQuestion.order_no, QuizQuestion.id)
         ).scalars()
     )
+
+
+def answers_by_question(db: Session, attempt_id: int) -> dict[int, QuizAnswer]:
+    """一次查询取整场答题记录，按 question_id 建索引（attempt 回显与判分共用）。"""
+    return {
+        a.question_id: a
+        for a in db.execute(
+            select(QuizAnswer).where(QuizAnswer.attempt_id == attempt_id)
+        ).scalars()
+    }
 
 
 def _recalc_total(db: Session, quiz_id: int) -> float:
