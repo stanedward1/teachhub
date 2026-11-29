@@ -59,6 +59,10 @@
       <AiGradingPanel :ai="submission.ai_grading" />
     </div>
 
+    <!-- 作品互评面板：待互评任务（作者匿名）+ 解锁后收评明细；
+         :key 随提交动作自增，重交后强制重建以刷新失效/补分后的任务列表 -->
+    <PeerReviewPanel v-if="submitted" :key="peerReviewKey" :assignment-id="route.params.id" />
+
     <div class="page-card submit-card">
       <h3>提交作业</h3>
       <MarkdownEditor v-model="content" :rows="8" />
@@ -101,6 +105,7 @@ import Markdown from '../../components/Markdown.vue'
 import MarkdownEditor from '../../components/MarkdownEditor.vue'
 import AiGradingPanel from '../../components/AiGradingPanel.vue'
 import AiCompanionDrawer from '../../components/AiCompanionDrawer.vue'
+import PeerReviewPanel from '../../components/PeerReviewPanel.vue'
 import { homeworkApi, uploadFile } from '../../api'
 
 const route = useRoute()
@@ -113,6 +118,8 @@ const filename = ref('')
 const submission = ref(null)
 // AI 学伴抽屉开关
 const companionOpen = ref(false)
+// 互评面板重建 key：提交/重交成功后自增，让面板重新拉取（重交会失效旧互评并补分）
+const peerReviewKey = ref(0)
 
 onMounted(async () => {
   await load()
@@ -160,6 +167,7 @@ async function submit() {
     })
     ElMessage.success('提交成功')
     submitted.value = true
+    peerReviewKey.value += 1 // 重交会失效旧互评并补分，强制互评面板刷新
     if (res?.id) await loadFeedback(res.id)
   } catch (e) {
     console.error('[HomeworkDetail] 提交作业失败:', e)

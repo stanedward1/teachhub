@@ -8,6 +8,11 @@ import request from './request'
 // 这一个接口必须单独放宽；后端同时用「在途去重」让重试拿到 409 而不是第二次扣费。
 const ANALYSIS_TIMEOUT_MS = 180000
 
+// 「AI 出题」的等待上限（毫秒）。与 ANALYSIS_TIMEOUT_MS 同构：后端同步外呼走
+// `settings.AI_ANALYSIS_TIMEOUT`，最坏因截断重试 2 次；⚠️ 超时配置必须放在 axios
+// 的**第三个参数**（config）——放第二参会整个被当成请求体，静默退回全局 30 秒。
+const AI_QUIZ_TIMEOUT_MS = 180000
+
 // ============ 通用 CRUD 工厂 ============
 // 各资源接口的四件套只有 URL 段不同，统一由此生成，避免 13 份逐字复制。
 // `methods` 显式声明该资源真实存在的方法：后端没有 update 的资源不要凭空暴露。
@@ -109,6 +114,23 @@ export const homeworkApi = {
     request.get(`/api/homework/assignments/${id}/companion/conversations`, { params, ...config }),
   companionConversationDetail: (conversationId) =>
     request.get(`/api/homework/companion/conversations/${conversationId}`),
+
+  // ============ 作品互评（docs/ARCH-2026-11-28-PEER-REVIEW.md §3.4） ============
+  // 学生侧：待互评任务列表（作者匿名）/ 提交互评 / 查看自己收到的互评。
+  // received 在未完成全部互评时返回 409 —— 属预期分支，调用方应传 `_silent: true`
+  // 自行兜底展示进度提示，避免全局拦截器弹红字。
+  myPeerReviews: () => request.get('/api/homework/peer-reviews/mine'),
+  submitPeerReview: (id, data) => request.post(`/api/homework/peer-reviews/${id}/submit`, data),
+  receivedPeerReviews: (id, config = {}) =>
+    request.get(`/api/homework/assignments/${id}/peer-reviews/received`, { ...config }),
+  // 教师侧：一键分配（n 2~5 缺省 3）/ 互评明细（reviewer 实名）/ 进度看板 / 删除恶意互评
+  assignPeerReviews: (id, data) =>
+    request.post(`/api/homework/assignments/${id}/peer-reviews`, data || {}),
+  assignmentPeerReviews: (id, params) =>
+    request.get(`/api/homework/assignments/${id}/peer-reviews`, { params }),
+  peerReviewProgress: (id) =>
+    request.get(`/api/homework/assignments/${id}/peer-reviews/progress`),
+  deletePeerReview: (id) => request.delete(`/api/homework/peer-reviews/${id}`),
 }
 
 // ============ 基础数据 ============
@@ -272,6 +294,19 @@ export const quizApi = {
   grade: (id, attemptId, data) =>
     request.post(`/api/quizzes/${id}/attempts/${attemptId}/grade`, data),
   stats: (id) => request.get(`/api/quizzes/${id}/stats`),
+  importTemplate: () =>
+    request.get('/api/quizzes/import-template', { responseType: 'blob' }),
+  importQuestions: (id, formData) =>
+    request.post(`/api/quizzes/${id}/questions/import`, formData),
+  aiStatus: () => request.get('/api/quizzes/ai-status'),
+  // aiGenerate 的第三组可选参数（difficulty / type_mix）与 count 一样走查询串：
+  // extra 是 { difficulty, type_mix } 形态的普通对象，axios 会序列化成查询参数；
+  // 不传 extra 时请求与旧版完全同形（只带 count）。
+  aiGenerate: (id, formData, count, extra = {}) =>
+    request.post(`/api/quizzes/${id}/questions/ai-generate`, formData, {
+      params: { count, ...extra },
+      timeout: AI_QUIZ_TIMEOUT_MS,
+    }),
   // 学生端
   start: (id) => request.post(`/api/quizzes/${id}/start`),
   submit: (id, data) => request.post(`/api/quizzes/${id}/submit`, data),

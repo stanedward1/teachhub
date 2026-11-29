@@ -6,6 +6,7 @@
       style="margin-bottom: 16px"
     >
       <template #extra>
+        <el-button @click="peerReviewOpen = true">互评管理</el-button>
         <el-button @click="openScoreDistribution">分数段分布</el-button>
       </template>
     </el-page-header>
@@ -17,12 +18,12 @@
     </div>
 
     <div class="page-card">
-      <!-- 骨架屏占位列数按角色取值：教师含「学伴」列 = 7；管理员不渲染该列 = 6（与 :columns 一致） -->
+      <!-- 骨架屏占位列数按角色取值：教师含「学伴 + 互评均分」列 = 8；管理员不渲染学伴列 = 7（与 :columns 一致） -->
       <StateView
         :loading="loading"
         :error="error"
         :empty="!items.length"
-        :columns="canViewCompanion ? 7 : 6"
+        :columns="canViewCompanion ? 8 : 7"
         empty-description="暂无提交记录"
         @retry="load"
       >
@@ -45,6 +46,15 @@
             </template>
           </el-table-column>
           <el-table-column prop="created_at" label="提交时间" width="170" />
+          <!-- 互评均分：动态聚合（仅有效互评，1 位小数），不影响教师终评 -->
+          <el-table-column label="互评均分" width="100">
+            <template #default="{ row }">
+              <span v-if="row.peer_avg_score != null" class="peer-avg">{{
+                row.peer_avg_score
+              }}</span>
+              <span v-else class="muted">暂无</span>
+            </template>
+          </el-table-column>
           <el-table-column label="AI 批改" width="110">
             <template #default="{ row }">
               <el-tag v-if="row.ai_grading_status === 'success'" size="small" type="success"
@@ -137,6 +147,13 @@
       :assignment-id="route.params.id"
       :assignment-title="assignment?.title || ''"
     />
+
+    <!-- 互评管理：一键分配 / 完成率看板 / 互评明细 + 删除恶意互评（联动自动补分） -->
+    <PeerReviewManageDialog
+      v-model="peerReviewOpen"
+      :assignment-id="route.params.id"
+      @refresh="load"
+    />
   </div>
 </template>
 
@@ -149,6 +166,7 @@ import StateView from '../../components/StateView.vue'
 import PaginationBar from '../../components/PaginationBar.vue'
 import CompanionConversationPanel from '../../components/CompanionConversationPanel.vue'
 import ScoreDistributionDialog from '../../components/ScoreDistributionDialog.vue'
+import PeerReviewManageDialog from '../../components/PeerReviewManageDialog.vue'
 import { useCrudList } from '../../composables/useCrudList'
 import { homeworkApi } from '../../api'
 import { getUser } from '../../utils/auth'
@@ -174,6 +192,9 @@ const activeConversationId = ref(null)
 // 分数段分布：弹窗显隐。数据加载与分类筛选（五段 / 未评分 / 未交）+ 双评分明细
 // 全部内聚在公共组件 ScoreDistributionDialog 中，与本页「提交审阅」职责解耦。
 const distributionOpen = ref(false)
+
+// 互评管理弹窗显隐（一键分配 / 进度看板 / 明细与删除）
+const peerReviewOpen = ref(false)
 
 function openScoreDistribution() {
   distributionOpen.value = true
@@ -349,5 +370,9 @@ async function aiGrade(row) {
 .muted {
   color: #9ca3af;
   font-size: 13px;
+}
+.peer-avg {
+  color: #d97706;
+  font-weight: 600;
 }
 </style>

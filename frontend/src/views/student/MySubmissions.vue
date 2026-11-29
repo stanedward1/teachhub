@@ -7,7 +7,7 @@
       :loading="loading"
       :error="error"
       :empty="!items.length"
-      :columns="6"
+      :columns="7"
       empty-description="暂无提交记录"
       @retry="load"
     >
@@ -17,6 +17,13 @@
           <template #default="{ row }">{{ (row.content || '').slice(0, 60) || '—' }}</template>
         </el-table-column>
         <el-table-column prop="created_at" label="提交时间" width="180" />
+        <!-- 互评进度（P1）：x/N 为该作业下分配给你的互评完成情况；未开启互评显示 — -->
+        <el-table-column label="互评进度" width="100">
+          <template #default="{ row }">
+            <span v-if="peerProgressOf(row)" class="peer-progress">{{ peerProgressOf(row) }}</span>
+            <span v-else class="muted">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag :type="row.is_excellent ? 'success' : 'info'" size="small">
@@ -58,6 +65,13 @@ const router = useRouter()
 const items = ref([])
 const loading = ref(true)
 const error = ref(false)
+// 互评进度（P1，附加信息）：assignment_id -> "x/N"。
+// 数据搭车 homeworkApi.myPeerReviews（作者匿名），拉取失败降级为空，不阻断列表。
+const peerProgressMap = ref({})
+
+function peerProgressOf(row) {
+  return peerProgressMap.value[row.assignment_id] || null
+}
 
 function goDetail(id) {
   router.push(`/my-submissions/${id}`)
@@ -74,6 +88,26 @@ async function load() {
   } finally {
     loading.value = false
   }
+  loadPeerProgress()
+}
+
+/** 拉取互评任务进度（附加信息，失败静默降级为空） */
+async function loadPeerProgress() {
+  try {
+    const mine = await homeworkApi.myPeerReviews()
+    const map = {}
+    for (const t of mine.items || []) {
+      const cur = map[t.assignment_id] || { done: 0, total: 0 }
+      cur.total += 1
+      if (t.status === 'submitted') cur.done += 1
+      map[t.assignment_id] = cur
+    }
+    peerProgressMap.value = Object.fromEntries(
+      Object.entries(map).map(([aid, p]) => [aid, `${p.done}/${p.total}`])
+    )
+  } catch (e) {
+    peerProgressMap.value = {}
+  }
 }
 
 onMounted(load)
@@ -82,5 +116,9 @@ onMounted(load)
 <style scoped>
 .muted {
   color: #9ca3af;
+}
+.peer-progress {
+  color: #6366f1;
+  font-weight: 600;
 }
 </style>
