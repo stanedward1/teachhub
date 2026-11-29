@@ -92,6 +92,15 @@ def _credential(db: Session) -> AiCredential | None:
     return db.query(AiCredential).order_by(AiCredential.id.desc()).first()
 
 
+def _norm_base_url(url: str) -> str:
+    """base_url 同源判定用归一化：去首尾空白 + 去尾部斜杠。
+
+    只用于「试连地址是否等于已保存地址」的比较（安全边界按**主机**划定），
+    不做大小写折叠——保守起见，任何字符差异都视为不同地址。
+    """
+    return (url or "").strip().rstrip("/")
+
+
 def credential_view(db: Session) -> dict:
     """凭证的对外视图：**只含掩码**，不含任何明文密钥。"""
     cred = _credential(db)
@@ -184,7 +193,9 @@ def test_credential(
 
     两条路径：
     - 请求体带自定义 `base_url` + `model`（「先测后存」）→ 必须**同时自带**
-      `api_key`；留空直接失败、绝不外呼（见下方安全说明）；
+      `api_key`，否则拒绝且绝不外呼（见下方安全说明）；**例外**：`base_url` 与已保存
+      凭证同源（归一化后相等）时允许缺 `api_key`——此时用已保存密钥测试（保存后
+      表单回填地址、密钥框清空的正是这个形态）；
     - 请求体为空 / 字段缺省（`{}` / `null` / 无 body）→ 读已保存凭证来测试（正常路径）。
 
     🔴 `payload` 用**全可选**的 `AiCredentialTestSetting`：字段可能为 `None`，
@@ -196,14 +207,27 @@ def test_credential(
         model = payload.model.strip()
         api_key = (payload.api_key or "").strip()
         if not api_key:
-            # 🔴 安全：禁止「自定义服务地址 + 复用已保存密钥」的组合 ——
-            # 否则持超管 JWT 者可把库内明文密钥发往任意主机（密钥外泄 + SSRF）。
-            # 自定义地址必须自带 API Key。
-            return {
-                "ok": False,
-                "message": "填写了自定义服务地址时必须同时填写 API Key（不会把已保存的密钥发往自定义地址）",
-                "elapsed_ms": None,
-            }
+            # 🔴 安全红线：禁止「自定义服务地址 + 复用已保存密钥」——否则持超管 JWT 者可
+            # 把库内明文密钥发往任意主机（密钥外泄 + SSRF）。
+            # 例外（2026-11-29）：base_url 与已保存凭证**同源**时放行。前端保存成功后会把
+            # 密钥框清空（密钥永不回填）而 base_url/model 仍回填在表单里，此时点「测试连接」
+            # 走的正是这个形态——若不放行，「保存后永远无法测试」成死循环。同一目标主机
+            # 不存在外泄面：该密钥本来就只应发往这个地址。model 不参与判定：换模型不改变
+            # 密钥的去向。
+            saved = _credential(db)
+            if saved is None or _norm_base_url(base_url) != _norm_base_url(saved.base_url):
+                return {
+                    "ok": False,
+                    "message": "填写了自定义服务地址时必须同时填写 API Key（不会把已保存的密钥发往自定义地址）",
+                    "elapsed_ms": None,
+                }
+            api_key = decrypt_secret(saved.api_key_encrypted)
+            if not api_key:
+                return {
+                    "ok": False,
+                    "message": "已保存的密钥无法解密（主密钥可能已变更），请重新填写 API Key 并保存后再测试",
+                    "elapsed_ms": None,
+                }
     else:
         cred = _credential(db)
         if cred is None:
