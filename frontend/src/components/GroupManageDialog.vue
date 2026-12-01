@@ -25,6 +25,14 @@
       <div v-for="g in groups" :key="g.id" class="group-block">
         <div class="group-head">
           <span class="group-name">{{ g.name }}</span>
+          <!-- 教师随时可改组名（无次数限制），ElMessageBox.prompt 内联输入 -->
+          <el-button
+            link
+            type="primary"
+            size="small"
+            class="rename-btn"
+            @click="renameGroup(g)"
+          >改名</el-button>
           <el-tag size="small" :type="completionTagType(g.completion_rate)">
             完成率 {{ g.completion_rate }}%（{{ g.submitted_count }}/{{ g.member_count }}）
           </el-tag>
@@ -61,12 +69,13 @@
 
 <script setup>
 import { ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { homeworkApi } from '../api'
 
 /**
  * 教师端小组总览弹窗（docs/ARCH-2026-11-29-GROUPS.md §5，复刻 PeerReviewManageDialog 风格）：
  * 统计头（班级总完成率，F7）+ 按完成率升序的组卡片 + 组员表格（未提交标红 0 分，D7）。
- * 分组在作业发布时自动生成（create_assignment 挂点），本弹窗纯只读，无写入口。
+ * 分组在作业发布时自动生成；教师可随时改组名（无次数限制，2026-11-30 新增写入口）。
  */
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -104,6 +113,30 @@ function completionTagType(rate) {
   if (v > 0) return 'warning'
   return 'danger'
 }
+
+/** 教师改组名：prompt 输入 → 后端校验（非空 ≤20 字，非法 400 由拦截器提示）→ 刷新 */
+async function renameGroup(g) {
+  let name
+  try {
+    const res = await ElMessageBox.prompt(`修改小组「${g.name}」的名称`, '修改组名', {
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputValue: g.name,
+      inputPattern: /\S+/,
+      inputErrorMessage: '组名不能为空',
+    })
+    name = (res.value || '').trim()
+  } catch {
+    return // 用户取消
+  }
+  try {
+    await homeworkApi.teacherRenameGroup(props.assignmentId, g.id, { name })
+    ElMessage.success('组名已修改，学生端同步生效')
+    load()
+  } catch (e) {
+    // 400/404 文案由全局拦截器提示
+  }
+}
 </script>
 
 <style scoped>
@@ -139,6 +172,9 @@ function completionTagType(rate) {
   font-size: 14px;
   font-weight: 600;
   color: #1f2937;
+}
+.rename-btn {
+  padding: 0;
 }
 .renamed-tip {
   font-size: 12px;

@@ -562,6 +562,65 @@ def rename_group(db: Session, assignment_id: int, payload: dict, user) -> dict:
 
 
 # ---------------- 教师侧 ----------------
+def teacher_rename_group(
+    db: Session, assignment_id: int, group_id: int, payload: dict, user
+) -> dict:
+    """教师修改组名（2026-11-30 用户需求：教师随时可改，不受学生一次机会限制）。
+
+    口径：
+    - 权限：班主任 ∪ 科任 ∪ 作业创建者（``check_teacher_assignment_access``），管理员不受限；
+    - 作业未启用分组 ⇒ 400；组不存在 / 组不属于该作业 ⇒ 404；
+    - 组名空 / 超 ``GROUP_NAME_MAX_CHARS``(20) 字 ⇒ 400（与学生改名同口径）；
+    - **无次数限制**：教师可反复修改（学生的 rename_used 一次机会不受影响）；
+    - ``renamed_by`` 置 NULL：该列语义是「最后修改的学生」，教师改名后不再归属任何
+      学生（避免 renamed_by_name 显示错误归属），``renamed_at`` 仍刷新；
+    - audit("teacher_rename_group")。
+
+    Returns:
+        ``{ok, group_id, name}``（新组名，学生端/教师端下一次拉取即生效）。
+    """
+    from app.services.homework_service import check_teacher_assignment_access
+
+    a = db.get(Assignment, assignment_id)
+    if not a:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    check_teacher_assignment_access(db, user, a)
+
+    if a.group_seed is None:
+        raise HTTPException(status_code=400, detail="当前作业未启用分组")
+
+    group = db.get(AssignmentGroup, group_id)
+    if group is None or group.assignment_id != assignment_id:
+        raise HTTPException(status_code=404, detail="小组不存在")
+
+    name = (payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="组名不能为空")
+    if len(name) > GROUP_NAME_MAX_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"组名过长（最多 {GROUP_NAME_MAX_CHARS} 字）",
+        )
+
+    group.name = name
+    group.renamed_by = None
+    group.renamed_at = datetime.now()
+    audit(
+        db,
+        user,
+        "teacher_rename_group",
+        target=f"作业#{a.id}-组#{group.seq}",
+        detail=f"组名改为「{name}」",
+        class_id=a.class_id,
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="本次操作与并发请求冲突，请刷新后重试")
+    return {"ok": True, "group_id": group.id, "name": name}
+
+
 def assignment_groups(db: Session, assignment_id: int, user) -> dict:
     """教师端小组总览（F5/F7）：统计头（班级总完成率）+ 各组明细，完成率低在前。
 

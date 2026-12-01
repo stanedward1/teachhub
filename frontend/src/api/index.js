@@ -145,6 +145,9 @@ export const homeworkApi = {
   // 教师侧：小组总览（统计头 + 各组完成率，完成率低在前）
   assignmentGroups: (id, config = {}) =>
     request.get(`/api/homework/assignments/${id}/groups`, { ...config }),
+  // 教师侧：修改组名（随时可改、无次数限制；组名非法 400 / 组不存在 404）
+  teacherRenameGroup: (id, groupId, data) =>
+    request.put(`/api/homework/assignments/${id}/groups/${groupId}/rename`, data),
 }
 
 // ============ 基础数据 ============

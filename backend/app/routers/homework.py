@@ -376,7 +376,21 @@ def rename_group(
     return group_service.rename_group(db, assignment_id, payload.model_dump(), user)
 
 
-# ---- 教师侧 1 个端点（🔴 require_teacher）----
+# ---- 教师侧 2 个端点（🔴 require_teacher）----
+@router.put("/assignments/{assignment_id}/groups/{group_id}/rename")
+def teacher_rename_group(
+    assignment_id: int,
+    group_id: int,
+    payload: GroupRenameCreate,
+    user=Depends(require_teacher),
+    db: Session = Depends(get_db),
+):
+    """教师修改组名：随时可改、无次数限制（非空 ≤20 字非法 400；组不存在 404）。"""
+    return group_service.teacher_rename_group(
+        db, assignment_id, group_id, payload.model_dump(), user
+    )
+
+
 @router.get("/assignments/{assignment_id}/groups")
 def assignment_groups(
     assignment_id: int,
