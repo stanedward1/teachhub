@@ -28,7 +28,7 @@
           <el-table-column prop="class_name" label="下发班级" width="150" />
           <el-table-column prop="deadline" label="截止时间" width="170" />
           <el-table-column prop="submission_count" label="提交数" width="90" />
-          <el-table-column label="操作" width="470" fixed="right">
+          <el-table-column label="操作" width="530" fixed="right">
             <template #default="{ row }">
               <el-button
                 link
@@ -42,6 +42,7 @@
               <el-button link type="primary" @click="openDistribution(row)">分数段</el-button>
               <el-button link type="warning" @click="openUnsubmitted(row)">未交名单</el-button>
               <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+              <el-button link type="primary" @click="openTransfer(row)">转班</el-button>
               <el-button link type="danger" @click="remove(row)">删除</el-button>
             </template>
           </el-table-column>
@@ -102,6 +103,47 @@
           :disabled="uploadingCount > 0"
           @click="save"
           >保存</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <!-- 转班：把任务转移到自己任教的其他班级（提交不跟过去：原班提交随转移清除） -->
+    <el-dialog v-model="transferDialog" title="转移班级" width="420px">
+      <el-alert
+        v-if="transferRow"
+        :type="transferRow.submission_count > 0 ? 'warning' : 'info'"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+      >
+        将任务「{{ transferRow.title }}」从「{{ transferRow.class_name }}」转移到其他班级。
+        <template v-if="transferRow.submission_count > 0">
+          该任务在原班已有 {{ transferRow.submission_count }} 份学生提交，转移后这些提交
+          <b>不会跟过去</b>：原班提交记录（含互评、点评、优秀作品、AI 批改）将被清除且不可恢复，
+          新班级从零开始收提交。
+        </template>
+        <template v-else>提交记录会随任务进入新班级的收交流程（当前无提交）。</template>
+      </el-alert>
+      <el-select
+        v-model="transferTarget"
+        placeholder="选择目标班级（仅显示你任教的班级）"
+        style="width: 100%"
+      >
+        <el-option
+          v-for="c in transferableClasses"
+          :key="c.id"
+          :label="c.name"
+          :value="c.id"
+        />
+      </el-select>
+      <template #footer>
+        <el-button @click="transferDialog = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="transferring"
+          :disabled="!transferTarget"
+          @click="doTransfer"
+          >确认转移</el-button
         >
       </template>
     </el-dialog>
@@ -533,6 +575,51 @@ function openDistribution(row) {
   distRowId.value = row.id
   distTitle.value = row.title
   distOpen.value = true
+}
+
+// ---------------- 转班 ----------------
+const transferDialog = ref(false)
+const transferRow = ref(null)
+const transferTarget = ref(null)
+const transferring = ref(false)
+// 仅显示自己任教的班级（classes 已是鉴权后的任教班级列表），并排除当前下发班级
+const transferableClasses = computed(() =>
+  classes.value.filter((c) => c.id !== transferRow.value?.class_id)
+)
+
+function openTransfer(row) {
+  transferRow.value = row
+  transferTarget.value = null
+  transferDialog.value = true
+}
+
+async function doTransfer() {
+  if (!transferTarget.value) return
+  // 原班提交将被清除且不可恢复：有提交时再拦一道确认（ElMessageBox，否决即中止）
+  if ((transferRow.value?.submission_count || 0) > 0) {
+    try {
+      await ElMessageBox.confirm(
+        `原班已有 ${transferRow.value.submission_count} 份提交，转移后这些提交（含互评、点评、优秀作品、AI 批改）将被清除且不可恢复。确定转移吗？`,
+        '不可恢复操作',
+        { type: 'warning', confirmButtonText: '仍要转移', cancelButtonText: '取消' },
+      )
+    } catch {
+      return
+    }
+  }
+  transferring.value = true
+  try {
+    await homeworkApi.transferAssignment(transferRow.value.id, {
+      target_class_id: transferTarget.value,
+    })
+    ElMessage.success('任务已转移，分组已按新班级重建')
+    transferDialog.value = false
+    load()
+  } catch (e) {
+    // 400（相同班级/班级不存在）/403（非任教班级）由全局拦截器提示
+  } finally {
+    transferring.value = false
+  }
 }
 
 async function remove(row) {

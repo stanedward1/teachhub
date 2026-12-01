@@ -7,6 +7,7 @@
     >
       <template #extra>
         <el-button @click="peerReviewOpen = true">互评管理</el-button>
+        <el-button @click="groupOpen = true">小组情况</el-button>
         <el-button @click="openScoreDistribution">分数段分布</el-button>
       </template>
     </el-page-header>
@@ -154,6 +155,10 @@
       :assignment-id="route.params.id"
       @refresh="load"
     />
+
+    <!-- 小组（docs/ARCH-2026-11-29-GROUPS.md）：发布时自动分组，本弹窗纯只读总览
+         （统计头 + 各组完成率低在前 + 组员明细，未提交标红 0 分） -->
+    <GroupManageDialog v-model="groupOpen" :assignment-id="route.params.id" />
   </div>
 </template>
 
@@ -167,6 +172,7 @@ import PaginationBar from '../../components/PaginationBar.vue'
 import CompanionConversationPanel from '../../components/CompanionConversationPanel.vue'
 import ScoreDistributionDialog from '../../components/ScoreDistributionDialog.vue'
 import PeerReviewManageDialog from '../../components/PeerReviewManageDialog.vue'
+import GroupManageDialog from '../../components/GroupManageDialog.vue'
 import { useCrudList } from '../../composables/useCrudList'
 import { homeworkApi } from '../../api'
 import { getUser } from '../../utils/auth'
@@ -195,6 +201,9 @@ const distributionOpen = ref(false)
 
 // 互评管理弹窗显隐（一键分配 / 进度看板 / 明细与删除）
 const peerReviewOpen = ref(false)
+
+// 小组总览弹窗显隐（发布时自动分组，只读）
+const groupOpen = ref(false)
 
 function openScoreDistribution() {
   distributionOpen.value = true

@@ -63,6 +63,10 @@
          :key 随提交动作自增，重交后强制重建以刷新失效/补分后的任务列表 -->
     <PeerReviewPanel v-if="submitted" :key="peerReviewKey" :assignment-id="route.params.id" />
 
+    <!-- 我的小组（docs/ARCH-2026-11-29-GROUPS.md）：组名（可编辑一次）+ 组员状态/分数；
+         :key 随提交动作自增 —— 首次提交会触发 D5 补入最小组，重建面板即刷新 -->
+    <GroupPanel v-if="submitted" :key="groupPanelKey" :assignment-id="route.params.id" />
+
     <div class="page-card submit-card">
       <h3>提交作业</h3>
       <MarkdownEditor v-model="content" :rows="8" />
@@ -106,6 +110,7 @@ import MarkdownEditor from '../../components/MarkdownEditor.vue'
 import AiGradingPanel from '../../components/AiGradingPanel.vue'
 import AiCompanionDrawer from '../../components/AiCompanionDrawer.vue'
 import PeerReviewPanel from '../../components/PeerReviewPanel.vue'
+import GroupPanel from '../../components/GroupPanel.vue'
 import { homeworkApi, uploadFile } from '../../api'
 
 const route = useRoute()
@@ -120,6 +125,8 @@ const submission = ref(null)
 const companionOpen = ref(false)
 // 互评面板重建 key：提交/重交成功后自增，让面板重新拉取（重交会失效旧互评并补分）
 const peerReviewKey = ref(0)
+// 小组面板重建 key：首次提交触发 D5 补入最小组，提交成功后自增刷新
+const groupPanelKey = ref(0)
 
 onMounted(async () => {
   await load()
@@ -168,6 +175,7 @@ async function submit() {
     ElMessage.success('提交成功')
     submitted.value = true
     peerReviewKey.value += 1 // 重交会失效旧互评并补分，强制互评面板刷新
+    groupPanelKey.value += 1 // 首次提交会补入最小组（D5），强制小组面板刷新
     if (res?.id) await loadFeedback(res.id)
   } catch (e) {
     console.error('[HomeworkDetail] 提交作业失败:', e)

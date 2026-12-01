@@ -66,6 +66,7 @@ export const homeworkApi = {
   assignment: (id) => request.get(`/api/homework/assignments/${id}`),
   createAssignment: (data) => request.post('/api/homework/assignments', data),
   updateAssignment: (id, data) => request.put(`/api/homework/assignments/${id}`, data),
+  transferAssignment: (id, data) => request.post(`/api/homework/assignments/${id}/transfer`, data),
   deleteAssignment: (id) => request.delete(`/api/homework/assignments/${id}`),
   submissions: (id, params) =>
     request.get(`/api/homework/assignments/${id}/submissions`, { params }),
@@ -131,6 +132,19 @@ export const homeworkApi = {
   peerReviewProgress: (id) =>
     request.get(`/api/homework/assignments/${id}/peer-reviews/progress`),
   deletePeerReview: (id) => request.delete(`/api/homework/peer-reviews/${id}`),
+
+  // ============ 作业自动分组（docs/ARCH-2026-11-29-GROUPS.md） ============
+  // 学生侧：我的小组（组名/组员/展示分，D8 只返回本组）/ 一次改名
+  // （重复改名 409、组名非法 400 —— 文案后端给足，由全局拦截器提示）。
+  // grouped=false 属预期分支，调用方应传 `_silent: true` 自行兜底展示，
+  // 避免未分组作业弹红字噪音。
+  myGroup: (id, config = {}) =>
+    request.get(`/api/homework/assignments/${id}/group`, { ...config }),
+  renameGroup: (id, data) =>
+    request.put(`/api/homework/assignments/${id}/group/rename`, data),
+  // 教师侧：小组总览（统计头 + 各组完成率，完成率低在前）
+  assignmentGroups: (id, config = {}) =>
+    request.get(`/api/homework/assignments/${id}/groups`, { ...config }),
 }
 
 // ============ 基础数据 ============
