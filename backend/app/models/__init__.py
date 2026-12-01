@@ -1,6 +1,16 @@
 from app.models.user import User
 from app.models.school import School, Classroom, ClassTeacher, Student
-from app.models.homework import Assignment, AssignmentAttachment, Submission, ExcellentWork, WorkComment, SubmissionComment, PeerReview
+from app.models.homework import (
+    Assignment,
+    AssignmentAttachment,
+    Submission,
+    ExcellentWork,
+    WorkComment,
+    SubmissionComment,
+    PeerReview,
+    AssignmentGroup,
+    AssignmentGroupMember,
+)
 from app.models.workbench import (
     Score,
     Leave,
@@ -51,6 +61,8 @@ __all__ = [
     "WorkComment",
     "SubmissionComment",
     "PeerReview",
+    "AssignmentGroup",
+    "AssignmentGroupMember",
     "Score",
     "Leave",
     "Communication",

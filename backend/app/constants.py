@@ -92,6 +92,17 @@ PEER_REVIEW_SCORE_MIN = 0
 PEER_REVIEW_SCORE_MAX = 100
 
 
+# 作业自动分组口径（docs/ARCH-2026-11-29-GROUPS.md §7 共享知识 2）
+# ----------------------------------------------------------------
+# 组数 = max(2, round(班级人数 / GROUP_TARGET_SIZE))（PM D2：round + 下限 2 可避免
+# 尾组过小，最少 2 组保证「分组」语义成立）；组名长度与默认名模板只在这里定义一次，
+# service 层校验与前端展示一律引用本模块，禁止另写字面量。
+GROUP_TARGET_SIZE = 5
+GROUP_MIN_COUNT = 2
+GROUP_NAME_MAX_CHARS = 20
+GROUP_DEFAULT_NAME_TEMPLATE = "第 {seq} 组"
+
+
 def segment_index(score: int | float) -> int:
     """返回分数落在 ``SCORE_BANDS`` 中的下标（0=优秀 … 4=不及格）。
 

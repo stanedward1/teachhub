@@ -531,6 +531,17 @@ class PeerReviewSubmitCreate(BaseModel):
         return _reject_bool(value, "评分必须是数字")
 
 
+class GroupRenameCreate(BaseModel):
+    """学生修改组名请求体（`PUT /api/homework/assignments/{id}/group/rename`）。
+
+    docs/ARCH-2026-11-29-GROUPS.md §7 共享知识 3：组名非法（空 / 超 20 字）= 400、
+    重复用改名机会 = 409，均为 service 层判定 —— schema 只做类型校验（name 必填字符串），
+    刻意不加 `min_length`/`max_length`，避免把服务层的 400 文案变成 422。
+    """
+
+    name: str = Field(..., description="新组名（非空、1~20 字，service 层校验）")
+
+
 # ============================================================
 # 响应模型（Out）：补全 OpenAPI 文档与响应序列化校验。
 # 使用 from_attributes=True 使 ORM 对象可直接被 response_model 序列化；
@@ -720,6 +731,9 @@ class AssignmentRow(_ReadOut):
     # 🔴 必须在此声明 —— AssignmentRow 走 extra="ignore"，漏声明会被静默丢弃，
     # 契约审计（test_audit_2026_11_04_r6 双向一致用例）会红。
     peer_review_n: int | None = None
+    # 分组种子（docs/ARCH-2026-11-29-GROUPS.md，NULL=未启用分组）：同上必须声明，
+    # 否则契约审计会红（服务层 to_dict 多出 group_seed 而模型没声明）。
+    group_seed: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
     # 序列化时附加

@@ -27,8 +27,11 @@ from app.models import (
     AiGradingResult,
     Assignment,
     AssignmentAttachment,
+    AssignmentGroup,
+    AssignmentGroupMember,
     Classroom,
     ExcellentWork,
+    PeerReview,
     Student,
     Submission,
     SubmissionComment,
@@ -48,6 +51,7 @@ from app.permissions import (
 from app.utils import normalize_page, to_dict
 from app.uploads import ensure_upload_path, resolve_upload_path
 from app.services import ai_grading
+from app.services import group_service
 from app.services import peer_review_service
 
 logger = logging.getLogger("teachhub.homework")
@@ -691,6 +695,13 @@ def create_assignment(db: Session, payload: dict, user: User) -> dict:
     db.commit()
     _remove_unreferenced_upload_files(db, pending)
     db.refresh(a)
+    # 作业自动分组（docs/ARCH-2026-11-29-GROUPS.md §4）：仓库无草稿态，create 即发布，
+    # 故在成功 commit 之后自动触发。auto_group 自含 commit；🔴 失败（含算法/写库异常）
+    # 必须不影响作业创建 —— 异常兜底吞掉只记 warning，作业照常返回。
+    try:
+        group_service.auto_group(db, a, user)
+    except Exception:
+        logger.warning("作业 #%s 自动分组失败（不影响创建）", a.id, exc_info=True)
     d = to_dict(a)
     d["attachments"] = _attachments_out(a)
     return d
@@ -735,6 +746,126 @@ def update_assignment(db: Session, assignment_id: int, payload: dict, user: User
     # 提交成功后才删磁盘文件（RBT-71）：此时被移除的附件行已经不在库里，
     # 晚删几百毫秒没有副作用；而提前删会在回滚后留下「记录在、文件没了」。
     _remove_unreferenced_upload_files(db, pending)
+    db.refresh(a)
+    d = to_dict(a)
+    d["attachments"] = _attachments_out(a)
+    return d
+
+
+def transfer_assignment(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
+    """将任务转移到该教师任教的其他班级（任务列表「转班」按钮，2026-11-30）。
+
+    口径：
+    - 仅创建者（或管理员）可转移；目标班必须可操作（班主任∪科任）且未毕业；
+    - 🔴 提交不跟过去（2026-11-30 用户拍板）：**已有学生提交也允许转移**，但原班提交
+      及其全部从属数据（互评 / AI 批改 / 教师点评 / 优秀作品+作品评论）随转移**清除**
+      —— 它们全挂在原班学生名下，跟着任务进新班就是跨班悬挂数据；新班从零开始收提交。
+      磁盘文件不直接删：commit 后交给 ``_remove_unreferenced_upload_files``（SEC-03，
+      同一文件被别处引用则保留）；教师点评等文字数据不可恢复，前端弹窗二次确认；
+    - 🔴 归属跟着班级走（RBT-58）：``class_id`` 与 ``school_id`` 必须同步改，只改
+      class_id 会造出「谁都看不见」的幽灵作业（详见 update_assignment 同款注释）；
+    - 分组重建：旧分组按原班生成已失效——整体清空后按新班重跑 ``auto_group``
+      （自含 commit 且内部吞异常，重建失败不影响已完成的转移）；新班人数 <2 时
+      auto_group 静默跳过（grouped=false，两端整块隐藏）。
+    """
+    a = db.get(Assignment, assignment_id)
+    if not a:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if a.created_by != user.id and not is_any_admin(user):
+        raise HTTPException(status_code=403, detail="只能转移自己创建的任务")
+
+    target_cid = payload.get("target_class_id")
+    if isinstance(target_cid, bool) or target_cid is None:
+        raise HTTPException(status_code=400, detail="目标班级不合法")
+    try:
+        target_cid = int(target_cid)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="目标班级不合法")
+    if target_cid == a.class_id:
+        raise HTTPException(status_code=400, detail="目标班级与当前下发班级相同")
+
+    old_class_id = a.class_id
+    cls_row = db.get(Classroom, target_cid)
+    if not cls_row:
+        raise HTTPException(status_code=400, detail="目标班级不存在")
+    ensure_class_operable(db, target_cid)
+    # 教师只能转移到自己负责的班级（班主任∪科任，与 update_assignment 同判据）
+    if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, target_cid):
+        raise HTTPException(status_code=403, detail="只能将任务转移到自己负责的班级")
+
+    # 🔴 提交不跟过去：原班提交+从属数据随转移清除（文件走 commit 后无引用回收）
+    sub_ids = _assignment_submission_ids(db, assignment_id)
+    stale_files: list[str] = []
+    if sub_ids:
+        stale_files = [
+            p
+            for (p,) in db.query(Submission.filepath)
+            .filter(Submission.id.in_(sub_ids), Submission.filepath.isnot(None))
+            .all()
+        ]
+        # 删除顺序自底向上（SQLite 测试库无 FK 级联须显式删；生产 MySQL 有 CASCADE 双保险）：
+        # 互评 → AI 批改 → 教师点评 → 作品评论 → 优秀作品 → 提交。
+        # Query.delete 不经租户注入属预期（transfer 前已做归属/任教校验，按 id 精确作用域）。
+        db.query(PeerReview).filter(PeerReview.submission_id.in_(sub_ids)).delete(
+            synchronize_session=False
+        )
+        db.query(AiGradingResult).filter(AiGradingResult.submission_id.in_(sub_ids)).delete(
+            synchronize_session=False
+        )
+        db.query(SubmissionComment).filter(SubmissionComment.submission_id.in_(sub_ids)).delete(
+            synchronize_session=False
+        )
+        ew_ids = [
+            eid
+            for (eid,) in db.query(ExcellentWork.id)
+            .filter(ExcellentWork.submission_id.in_(sub_ids))
+            .all()
+        ]
+        if ew_ids:
+            db.query(WorkComment).filter(WorkComment.excellent_id.in_(ew_ids)).delete(
+                synchronize_session=False
+            )
+            db.query(ExcellentWork).filter(ExcellentWork.id.in_(ew_ids)).delete(
+                synchronize_session=False
+            )
+        db.query(Submission).filter(Submission.id.in_(sub_ids)).delete(
+            synchronize_session=False
+        )
+
+    a.class_id = target_cid
+    # 🔴 RBT-58：归属永远跟着班级走（跨校转移只有平台超管能到达，同 update_assignment）
+    a.school_id = cls_row.school_id
+    audit(
+        db,
+        user,
+        "transfer_assignment",
+        target=f"作业#{assignment_id}",
+        detail=(
+            f"下发班级 {old_class_id} → {target_cid}"
+            + (f"；清除原班提交 {len(sub_ids)} 份（含互评/点评/AI 批改/优秀作品）" if sub_ids else "")
+        ),
+        class_id=a.class_id,
+    )
+    db.commit()
+
+    # 删盘收尾（SEC-03：commit 成功后才删，且只删已无任何行引用的路径）
+    _remove_unreferenced_upload_files(db, stale_files)
+
+    # 分组重建：清旧组（显式按 assignment_id 作用域；Query.delete 不经租户注入属预期）
+    db.query(AssignmentGroupMember).filter(
+        AssignmentGroupMember.assignment_id == assignment_id
+    ).delete(synchronize_session=False)
+    db.query(AssignmentGroup).filter(
+        AssignmentGroup.assignment_id == assignment_id
+    ).delete(synchronize_session=False)
+    a.group_seed = None
+    db.commit()
+    try:
+        # auto_group 自含 commit 且内部吞异常；这里再兜一层，保证转移结果不受影响
+        group_service.auto_group(db, a, user)
+    except Exception:
+        logger.warning("transfer_assignment: 分组重建失败", exc_info=True)
+
     db.refresh(a)
     d = to_dict(a)
     d["attachments"] = _attachments_out(a)
@@ -1250,6 +1381,10 @@ def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
         filepath=filepath,
     )
     db.add(s)
+    # D5 补入（docs/ARCH-2026-11-29-GROUPS.md）：首次提交且该作业已启用分组但本人
+    # 尚无组（发布后转入学生）⇒ 入当前人数最少组。🔴 不自行 commit —— 与下方同一个
+    # commit 同事务，提交与入组同生共死（与 invalidate_reviews_of_submission 同契约）。
+    group_service.join_smallest_group(db, a, stu)
     try:
         db.commit()
     except IntegrityError:
@@ -1272,8 +1407,10 @@ def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
         if filepath:
             existing.filepath = filepath
             existing.filename = filename or existing.filename
-        # 同上（RBT-74）：作废旧批改与本次重交同属一个事务；互评失效补分同口径
+        # 同上（RBT-74）：作废旧批改与本次重交同属一个事务；互评失效补分同口径。
+        # D5 补入同口径：并发路径下本人仍是首次提交（旧提交属并发对手方），同样补入
         _discard_ai_grading(db, existing.id)
+        group_service.join_smallest_group(db, a, stu)
         peer_review_service.invalidate_reviews_of_submission(db, existing.id)
         db.commit()
         db.refresh(existing)

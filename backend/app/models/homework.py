@@ -23,6 +23,12 @@ class Assignment(Base):
     # 非 NULL=教师发起分配时配置的份数（2~5，常量见 app.constants.PEER_REVIEW_N_*）。
     # 注意存的是「配置值」而非「降级后的有效值」（N_eff=min(N, 参与人数-1) 动态计算）。
     peer_review_n = Column(Integer, nullable=True)
+    # 作业自动分组种子（docs/ARCH-2026-11-29-GROUPS.md §3）：格式固定为
+    # ``assignment-groups:{assignment_id}``（唯一真源见 group_service.make_group_seed）。
+    # NULL = 该作业未启用分组（存量作业 / 人数 < 2 跳过）；非 NULL = 已按该种子分组，
+    # 同种子重跑分组结果完全一致（可重现、可审计）。一列同时承担「分组开关」与
+    # 「种子落库可审计」两个职责，不引入独立开关列（避免双字段不一致）。
+    group_seed = Column(String(64), nullable=True)
     created_at = Column(DateTime, server_default=func.now(), index=True)
     updated_at = Column(DateTime, onupdate=func.now())
 
@@ -31,6 +37,14 @@ class Assignment(Base):
         back_populates="assignment",
         cascade="all, delete-orphan",
         order_by="AssignmentAttachment.id",
+    )
+    # 自动分组（docs/ARCH-2026-11-29-GROUPS.md §3）：ORM 级联删除 —— delete_assignment
+    # 走 db.delete(a) 时连带清理组与组员行（测试库 SQLite 不强制 FK 级联，必须靠
+    # relationship cascade；生产 MySQL 有 ON DELETE CASCADE 双保险）。
+    groups = relationship(
+        "AssignmentGroup",
+        cascade="all, delete-orphan",
+        order_by="AssignmentGroup.seq",
     )
 
 
@@ -161,4 +175,78 @@ class PeerReview(Base):
     score = Column(Integer)  # 0~100 整数，service 层 _clamp_peer_score 写入前钳位
     comment = Column(Text)  # 评语，可选，≤1000 字（PEER_REVIEW_COMMENT_MAX_CHARS）
     submitted_at = Column(DateTime)  # 提交时间（assigned 行为 NULL）
+    created_at = Column(DateTime, server_default=func.now(), index=True)
+
+
+class AssignmentGroup(Base):
+    """作业自动分组的小组（docs/ARCH-2026-11-29-GROUPS.md §3）。
+
+    一份启用分组的作业下每组一行：``seq`` 序号 + 默认名「第 N 组」（模板见
+    ``app.constants.GROUP_DEFAULT_NAME_TEMPLATE``）；学生改名直接覆盖 ``name``，
+    ``renamed_by`` 记最后改名的学生档案 id（最后者生效，PRD D3）、``renamed_at`` 记时间。
+
+    🔴 多租户：``school_id`` 必须由 service 层**显式取 ``assignment.school_id``**
+    （超管上下文 ``before_flush`` 不回填，落 NULL 的行对所有租户都不可见 —— 与
+    ``PeerReview.school_id`` 同口径）。
+
+    🔴 唯一约束 ``uq_assignment_group_seq`` ``(assignment_id, seq)``：防重复分组的
+    **并发兜底**——应用层预检靠 ``assignments.group_seed``（NULL=未分组），两个并发
+    请求同时通过预检时由该约束拦下第二个（撞键转 409 / 静默跳过）。
+    """
+
+    __tablename__ = "assignment_groups"
+    __table_args__ = (
+        UniqueConstraint("assignment_id", "seq", name="uq_assignment_group_seq"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    assignment_id = Column(Integer, ForeignKey("assignments.id", ondelete="CASCADE", name="fk_assignment_groups_assignment_id"), nullable=False, index=True)
+    # 🔴 显式取 assignment.school_id，禁止落 NULL（见类 docstring）
+    school_id = Column(Integer, ForeignKey("schools.id", name="fk_assignment_groups_school_id"), nullable=True, index=True)
+    seq = Column(Integer, nullable=False)  # 组序号（1 起），默认名「第 N 组」
+    # 组名：非空、1~20 字（GROUP_NAME_MAX_CHARS），列宽留余量，长度由 service 层拦截
+    name = Column(String(64), nullable=False)
+    # 最后改名的学生档案 id（NULL=从未改名）；改名一次机会按人计数在组员行 rename_used。
+    # 🔴 ondelete=SET NULL：delete_student 物理删除学生档案时组名保留、仅清引用 ——
+    # 不指定动作会让「删掉曾改名的学生」撞外键 500（MySQL 强制约束，SQLite 测试不触发）。
+    renamed_by = Column(Integer, ForeignKey("students.id", ondelete="SET NULL", name="fk_assignment_groups_renamed_by"), nullable=True)
+    renamed_at = Column(DateTime)
+    created_at = Column(DateTime, server_default=func.now(), index=True)
+
+    members = relationship(
+        "AssignmentGroupMember",
+        cascade="all, delete-orphan",
+        order_by="AssignmentGroupMember.id",
+    )
+
+
+class AssignmentGroupMember(Base):
+    """作业自动分组的组员关系（docs/ARCH-2026-11-29-GROUPS.md §3）。
+
+    每份作业每名学生至多一行（``uq_assignment_group_member``），既是一生一组业务
+    不变量，也是 D5「发布后转入学生首次提交入最小组」的**并发兜底**：两个并发首次
+    提交同时通过「已有组?」预检时由该约束拦下第二个。
+
+    ``rename_used``：D3 一次改名机会**按人计数**（非按组）——每名组员在自己的关系行上
+    记一个布尔位，用完置 True；组名以最后修改者为准（最后者生效）。
+
+    🔴 多租户：``school_id`` 显式取父资源 ``assignment.school_id``（同
+    ``AssignmentGroup.school_id`` 口径）。``assignment_id`` 冗余落列：供唯一约束
+    ``(assignment_id, student_id)`` 与按作业直查（不经 group join）。
+    """
+
+    __tablename__ = "assignment_group_members"
+    __table_args__ = (
+        UniqueConstraint("assignment_id", "student_id", name="uq_assignment_group_member"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    group_id = Column(Integer, ForeignKey("assignment_groups.id", ondelete="CASCADE", name="fk_assignment_group_members_group_id"), nullable=False, index=True)
+    # 冗余作业 id：唯一约束与按作业直查用（与 group_id 同源，service 层保证一致）
+    assignment_id = Column(Integer, ForeignKey("assignments.id", ondelete="CASCADE", name="fk_assignment_group_members_assignment_id"), nullable=False, index=True)
+    student_id = Column(Integer, ForeignKey("students.id", ondelete="CASCADE", name="fk_assignment_group_members_student_id"), nullable=False, index=True)
+    # 🔴 显式取 assignment.school_id，禁止落 NULL（见类 docstring）
+    school_id = Column(Integer, ForeignKey("schools.id", name="fk_assignment_group_members_school_id"), nullable=True, index=True)
+    # D3：该生在该作业分组下的一次改名机会已用（按人计数）
+    rename_used = Column(Boolean, nullable=False, default=False, server_default="0")
     created_at = Column(DateTime, server_default=func.now(), index=True)

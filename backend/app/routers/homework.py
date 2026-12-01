@@ -17,13 +17,14 @@ from app.deps import (
 from app.schemas import (
     AiCompanionAsk,
     AssignmentListOut,
+    GroupRenameCreate,
     PeerReviewAssignCreate,
     PeerReviewSubmitCreate,
     SubmissionCommentCreate,
     SubmissionCreate,
 )
 from app.services import ai_analysis as ai_analysis_service
-from app.services import ai_companion, ai_companion_teacher, homework_service
+from app.services import ai_companion, ai_companion_teacher, group_service, homework_service
 from app.services import peer_review_service
 
 router = APIRouter(prefix="/api/homework", tags=["作业提交平台"])
@@ -61,6 +62,14 @@ def update_assignment(
     assignment_id: int, payload: dict, user=Depends(require_teacher), db: Session = Depends(get_db)
 ):
     return homework_service.update_assignment(db, assignment_id, payload, user)
+
+
+@router.post("/assignments/{assignment_id}/transfer")
+def transfer_assignment(
+    assignment_id: int, payload: dict, user=Depends(require_teacher), db: Session = Depends(get_db)
+):
+    """任务转班：转移到该教师任教的其他班级；原班提交及从属数据随转移清除（服务层校验任教/毕业与提交清理、分组重建）。"""
+    return homework_service.transfer_assignment(db, assignment_id, payload, user)
 
 
 @router.delete("/assignments/{assignment_id}")
@@ -333,6 +342,49 @@ def received_peer_reviews(
     🔴 解锁闸口：未完成全部分配份数 → 409（进度写在 detail 里）；教师不受限走明细端点。
     """
     return peer_review_service.received_peer_reviews(db, assignment_id, user)
+
+
+# ---------------- 作业自动分组（docs/ARCH-2026-11-29-GROUPS.md §3.4） ----------------
+# 分层复刻互评段：本段只做「声明路径 + 依赖注入 + 调 service + 返回」；业务逻辑与
+# 数据访问见 `services/group_service.py`。分组生成为 create_assignment 的内部挂点
+# （无独立端点）；此处 3 个端点 = 学生 2（我的小组 / 一次改名）+ 教师 1（总览）。
+# 状态码口径：重复用改名机会 409、组名非法 400、作业不存在 404、跨班 403。
+
+# ---- 学生侧 2 个端点（🔴 必须 require_student，教师不可读学生小组 —— D8 隐私边界）----
+@router.get("/assignments/{assignment_id}/group")
+def my_group(
+    assignment_id: int,
+    user=Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    """学生视角「我的小组」：组名 + 组员（姓名/提交状态/展示分），强制只返回本组（D8）。
+
+    未启用分组的作业返回 ``grouped=false``（前端整块隐藏）；已启用但本人无组
+    （发布后转入且未提交）同样 ``grouped=false``（前端显示「暂未分组」）。
+    """
+    return group_service.my_group(db, assignment_id, user)
+
+
+@router.put("/assignments/{assignment_id}/group/rename")
+def rename_group(
+    assignment_id: int,
+    payload: GroupRenameCreate,
+    user=Depends(require_student),
+    db: Session = Depends(get_db),
+):
+    """学生修改组名：非空 ≤20 字（非法 400）；每人每作业分组限 1 次（已用 409）；最后者生效。"""
+    return group_service.rename_group(db, assignment_id, payload.model_dump(), user)
+
+
+# ---- 教师侧 1 个端点（🔴 require_teacher）----
+@router.get("/assignments/{assignment_id}/groups")
+def assignment_groups(
+    assignment_id: int,
+    user=Depends(require_teacher),
+    db: Session = Depends(get_db),
+):
+    """教师端小组总览：统计头（班级总完成率）+ 各组明细（组员/完成率/分数），完成率低在前（F7）。"""
+    return group_service.assignment_groups(db, assignment_id, user)
 
 
 # ---------------- AI 学伴（docs/DESIGN-AI学伴.md §4.2 / §14.2） ----------------
