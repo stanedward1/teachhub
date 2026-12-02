@@ -114,7 +114,7 @@ function completionTagType(rate) {
   return 'danger'
 }
 
-/** 教师改组名：prompt 输入 → 后端校验（非空 ≤20 字，非法 400 由拦截器提示）→ 刷新 */
+/** 教师改组名：prompt 输入（前端拦空白与超长）→ 后端校验（重名 409 由拦截器提示）→ 刷新 */
 async function renameGroup(g) {
   let name
   try {
@@ -122,8 +122,13 @@ async function renameGroup(g) {
       confirmButtonText: '保存',
       cancelButtonText: '取消',
       inputValue: g.name,
-      inputPattern: /\S+/,
-      inputErrorMessage: '组名不能为空',
+      // 与学生端同口径：非空、1~20 字（后端 GROUP_NAME_MAX_CHARS=20，前端先行拦截）
+      inputValidator: (v) => {
+        const s = (v || '').trim()
+        if (!s) return '组名不能为空'
+        if (s.length > 20) return '组名过长（最多 20 字）'
+        return true
+      },
     })
     name = (res.value || '').trim()
   } catch {

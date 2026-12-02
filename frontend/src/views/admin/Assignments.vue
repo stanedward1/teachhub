@@ -42,7 +42,7 @@
               <el-button link type="primary" @click="openDistribution(row)">分数段</el-button>
               <el-button link type="warning" @click="openUnsubmitted(row)">未交名单</el-button>
               <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link type="primary" @click="openTransfer(row)">转班</el-button>
+              <el-button link type="primary" @click="openCopy(row)">复制</el-button>
               <el-button link type="danger" @click="remove(row)">删除</el-button>
             </template>
           </el-table-column>
@@ -107,43 +107,39 @@
       </template>
     </el-dialog>
 
-    <!-- 转班：把任务转移到自己任教的其他班级（提交不跟过去：原班提交随转移清除） -->
-    <el-dialog v-model="transferDialog" title="转移班级" width="420px">
+    <!-- 复制任务：原班任务保留不动，在自己任教的其他班生成内容相同的新任务（2026-12-02 口径） -->
+    <el-dialog v-model="copyDialog" title="复制任务到其他班级" width="420px">
       <el-alert
-        v-if="transferRow"
-        :type="transferRow.submission_count > 0 ? 'warning' : 'info'"
+        v-if="copyRow"
+        type="info"
         :closable="false"
         show-icon
         style="margin-bottom: 12px"
       >
-        将任务「{{ transferRow.title }}」从「{{ transferRow.class_name }}」转移到其他班级。
-        <template v-if="transferRow.submission_count > 0">
-          该任务在原班已有 {{ transferRow.submission_count }} 份学生提交，转移后这些提交
-          <b>不会跟过去</b>：原班提交记录（含互评、点评、优秀作品、AI 批改）将被清除且不可恢复，
-          新班级从零开始收提交。
-        </template>
-        <template v-else>提交记录会随任务进入新班级的收交流程（当前无提交）。</template>
+        在其他班级生成一份与「{{ copyRow.title }}」相同的任务。<b>原班任务保留不动</b>
+        （提交、互评、分组均不受影响）；新任务的提交记录从零开始，附件沿用原文件，
+        分组按新班重新随机生成并沿用原组名。
       </el-alert>
       <el-select
-        v-model="transferTarget"
+        v-model="copyTarget"
         placeholder="选择目标班级（仅显示你任教的班级）"
         style="width: 100%"
       >
         <el-option
-          v-for="c in transferableClasses"
+          v-for="c in copyableClasses"
           :key="c.id"
           :label="c.name"
           :value="c.id"
         />
       </el-select>
       <template #footer>
-        <el-button @click="transferDialog = false">取消</el-button>
+        <el-button @click="copyDialog = false">取消</el-button>
         <el-button
           type="primary"
-          :loading="transferring"
-          :disabled="!transferTarget"
-          @click="doTransfer"
-          >确认转移</el-button
+          :loading="copying"
+          :disabled="!copyTarget"
+          @click="doCopy"
+          >确认复制</el-button
         >
       </template>
     </el-dialog>
@@ -577,48 +573,36 @@ function openDistribution(row) {
   distOpen.value = true
 }
 
-// ---------------- 转班 ----------------
-const transferDialog = ref(false)
-const transferRow = ref(null)
-const transferTarget = ref(null)
-const transferring = ref(false)
+// ---------------- 复制任务到其他班 ----------------
+const copyDialog = ref(false)
+const copyRow = ref(null)
+const copyTarget = ref(null)
+const copying = ref(false)
 // 仅显示自己任教的班级（classes 已是鉴权后的任教班级列表），并排除当前下发班级
-const transferableClasses = computed(() =>
-  classes.value.filter((c) => c.id !== transferRow.value?.class_id)
+const copyableClasses = computed(() =>
+  classes.value.filter((c) => c.id !== copyRow.value?.class_id)
 )
 
-function openTransfer(row) {
-  transferRow.value = row
-  transferTarget.value = null
-  transferDialog.value = true
+function openCopy(row) {
+  copyRow.value = row
+  copyTarget.value = null
+  copyDialog.value = true
 }
 
-async function doTransfer() {
-  if (!transferTarget.value) return
-  // 原班提交将被清除且不可恢复：有提交时再拦一道确认（ElMessageBox，否决即中止）
-  if ((transferRow.value?.submission_count || 0) > 0) {
-    try {
-      await ElMessageBox.confirm(
-        `原班已有 ${transferRow.value.submission_count} 份提交，转移后这些提交（含互评、点评、优秀作品、AI 批改）将被清除且不可恢复。确定转移吗？`,
-        '不可恢复操作',
-        { type: 'warning', confirmButtonText: '仍要转移', cancelButtonText: '取消' },
-      )
-    } catch {
-      return
-    }
-  }
-  transferring.value = true
+async function doCopy() {
+  if (!copyTarget.value) return
+  copying.value = true
   try {
-    await homeworkApi.transferAssignment(transferRow.value.id, {
-      target_class_id: transferTarget.value,
+    await homeworkApi.copyAssignment(copyRow.value.id, {
+      target_class_id: copyTarget.value,
     })
-    ElMessage.success('任务已转移，分组已按新班级重建')
-    transferDialog.value = false
+    ElMessage.success('任务已复制到目标班级，原班任务保留不动')
+    copyDialog.value = false
     load()
   } catch (e) {
     // 400（相同班级/班级不存在）/403（非任教班级）由全局拦截器提示
   } finally {
-    transferring.value = false
+    copying.value = false
   }
 }
 

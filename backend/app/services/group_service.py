@@ -240,7 +240,20 @@ def _visible_students(db: Session, student_ids: list[int]) -> list[Student]:
 
 
 # ---------------- 分组生成（F1，发布时自动触发） ----------------
-def auto_group(db: Session, assignment: Assignment, user) -> dict | None:
+def _dedupe_preserved_names(names) -> list[str]:
+    """转班沿用旧组名前的去重保序（历史数据可能重名：重名组只沿用首个，余者回落默认名）。"""
+    seen: set[str] = set()
+    result: list[str] = []
+    for nm in names or []:
+        if nm and nm not in seen:
+            seen.add(nm)
+            result.append(nm)
+    return result
+
+
+def auto_group(
+    db: Session, assignment: Assignment, user, preserve_names: list[str] | None = None
+) -> dict | None:
     """作业发布后自动分组：固定种子洗牌均分，落组表 + 组员表 + 种子列（设计 §4）。
 
     触发点：``homework_service.create_assignment`` 成功 commit 之后调用（仓库无草稿态，
@@ -254,6 +267,9 @@ def auto_group(db: Session, assignment: Assignment, user) -> dict | None:
     - 种子 = ``make_group_seed(assignment.id)``，``Random(seed).shuffle`` 保证同作业
       可重现（验收 5）；
     - ``school_id`` 显式取 ``assignment.school_id``（租户铁律，超管上下文不落 NULL）；
+    - ``preserve_names``（2026-11-30 转班沿用旧组名）：按旧组 seq 顺序映射到新组 seq
+      —— 新班人数变化导致组数不同时，多余旧名丢弃、不足的新组回落默认名；重名旧组
+      只沿用首个（``_dedupe_preserved_names``）；教师改名后成员名单已重排，仅名字跟随；
     - audit("auto_group")（PRD 验收 5 / 设计 §7 共享知识 8）。
 
     Returns:
@@ -305,6 +321,7 @@ def auto_group(db: Session, assignment: Assignment, user) -> dict | None:
     ).delete(synchronize_session=False)
 
     groups: list[AssignmentGroup] = []
+    preserved = _dedupe_preserved_names(preserve_names)
     try:
         for i, bucket in enumerate(buckets, start=1):
             group = AssignmentGroup(
@@ -312,7 +329,12 @@ def auto_group(db: Session, assignment: Assignment, user) -> dict | None:
                 # 🔴 租户铁律：school_id 显式取父资源作业归属，禁止落 NULL
                 school_id=assignment.school_id,
                 seq=i,
-                name=GROUP_DEFAULT_NAME_TEMPLATE.format(seq=i),
+                # 转班沿用旧组名：按 seq 对位映射；无旧名/旧名用尽回落默认名
+                name=(
+                    preserved[i - 1]
+                    if preserved and i <= len(preserved)
+                    else GROUP_DEFAULT_NAME_TEMPLATE.format(seq=i)
+                ),
             )
             db.add(group)
             groups.append(group)
@@ -495,6 +517,26 @@ def my_group(db: Session, assignment_id: int, user) -> dict:
     }
 
 
+def _duplicate_name_exists(
+    db: Session, assignment_id: int, name: str, exclude_group_id: int
+) -> bool:
+    """同作业内组名查重（2026-11-30 用户拍板：组名不可重名）。
+
+    排除 ``exclude_group_id``（本人所在组 / 教师改的目标组）：改回自己当前组名视为
+    合法空操作。历史数据若已有重名组，仅约束今后的改名动作，不做存量清洗。
+    """
+    return (
+        db.query(AssignmentGroup.id)
+        .filter(
+            AssignmentGroup.assignment_id == assignment_id,
+            AssignmentGroup.name == name,
+            AssignmentGroup.id != exclude_group_id,
+        )
+        .first()
+        is not None
+    )
+
+
 def rename_group(db: Session, assignment_id: int, payload: dict, user) -> dict:
     """学生修改组名（F3）：一次机会按人计数（D3），最后者生效，audit 留痕。
 
@@ -502,6 +544,7 @@ def rename_group(db: Session, assignment_id: int, payload: dict, user) -> dict:
     - 非组成员 / 作业未启用分组 ⇒ 400（参数语境下「无组可改」）；
     - 组名空 / 超 ``GROUP_NAME_MAX_CHARS``(20) 字 ⇒ 400；
     - 已用一次改名机会 ⇒ 409「组名修改机会已用完，每人仅一次」；
+    - 组名与同作业其他小组重名 ⇒ 409（2026-11-30 新增，组名不可重名）；
     - 并发撞唯一约束（不会发生 —— 改名只 UPDATE，防御性兜底）⇒ 409。
 
     Returns:
@@ -535,6 +578,8 @@ def rename_group(db: Session, assignment_id: int, payload: dict, user) -> dict:
         )
     if membership.rename_used:
         raise HTTPException(status_code=409, detail="组名修改机会已用完，每人仅一次")
+    if _duplicate_name_exists(db, assignment_id, name, membership.group_id):
+        raise HTTPException(status_code=409, detail="组名与现有小组重名，请换一个")
 
     group = db.get(AssignmentGroup, membership.group_id)
     if group is None:
@@ -571,6 +616,7 @@ def teacher_rename_group(
     - 权限：班主任 ∪ 科任 ∪ 作业创建者（``check_teacher_assignment_access``），管理员不受限；
     - 作业未启用分组 ⇒ 400；组不存在 / 组不属于该作业 ⇒ 404；
     - 组名空 / 超 ``GROUP_NAME_MAX_CHARS``(20) 字 ⇒ 400（与学生改名同口径）；
+    - 组名与同作业其他小组重名 ⇒ 409（2026-11-30 新增，组名不可重名）；
     - **无次数限制**：教师可反复修改（学生的 rename_used 一次机会不受影响）；
     - ``renamed_by`` 置 NULL：该列语义是「最后修改的学生」，教师改名后不再归属任何
       学生（避免 renamed_by_name 显示错误归属），``renamed_at`` 仍刷新；
@@ -601,6 +647,8 @@ def teacher_rename_group(
             status_code=400,
             detail=f"组名过长（最多 {GROUP_NAME_MAX_CHARS} 字）",
         )
+    if _duplicate_name_exists(db, assignment_id, name, group_id):
+        raise HTTPException(status_code=409, detail="组名与现有小组重名，请换一个")
 
     group.name = name
     group.renamed_by = None

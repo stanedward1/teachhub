@@ -64,12 +64,12 @@ def update_assignment(
     return homework_service.update_assignment(db, assignment_id, payload, user)
 
 
-@router.post("/assignments/{assignment_id}/transfer")
-def transfer_assignment(
+@router.post("/assignments/{assignment_id}/copy")
+def copy_assignment(
     assignment_id: int, payload: dict, user=Depends(require_teacher), db: Session = Depends(get_db)
 ):
-    """任务转班：转移到该教师任教的其他班级；原班提交及从属数据随转移清除（服务层校验任教/毕业与提交清理、分组重建）。"""
-    return homework_service.transfer_assignment(db, assignment_id, payload, user)
+    """复制任务到该教师任教的其他班级：原班任务保留不动，目标班生成内容相同的新任务（提交不复制、组名按 seq 沿用）。"""
+    return homework_service.copy_assignment(db, assignment_id, payload, user)
 
 
 @router.delete("/assignments/{assignment_id}")

@@ -28,10 +28,8 @@ from app.models import (
     Assignment,
     AssignmentAttachment,
     AssignmentGroup,
-    AssignmentGroupMember,
     Classroom,
     ExcellentWork,
-    PeerReview,
     Student,
     Submission,
     SubmissionComment,
@@ -146,7 +144,7 @@ def _ensure_filepath_not_shared_for_submission(
 
 
 def _ensure_filepath_not_shared_for_attachment(
-    db: Session, filepath: str, assignment_id: int | None
+    db: Session, filepath: str, assignment_id: int | None, allow_shared: bool = False
 ) -> None:
     """任务附件（`_sync_attachments`）：该路径不得已被**他人**引用（400）。
 
@@ -154,6 +152,10 @@ def _ensure_filepath_not_shared_for_attachment(
     1. 已被任一**学生提交**引用 ⇒ 400（否则教师侧成了同一删除链的另一个入口：
        把学生的提交附件挂到自己任务的附件里，删任务时连学生的作品一起删）；
     2. 已被**其他任务**的附件引用 ⇒ 400。
+
+    ``allow_shared=True`` 豁免**仅第 2 条**（2026-12-02 任务复制专用）：复制本人任务
+    到其他班时附件同路径复用——复制者即附件所有者，无借名删盘攻击面；共享后的删除
+    安全由 ``_remove_unreferenced_upload_files`` 引用计数兜底。学生提交禁令**永不豁免**。
 
     `assignment_id is None` 表示新建任务（此时 `a.id` 尚未生成）⇒ 不豁免任何任务附件，
     即「已被任一任务引用就拒」。
@@ -167,6 +169,8 @@ def _ensure_filepath_not_shared_for_attachment(
         .first()
     ):
         raise HTTPException(status_code=400, detail="该附件已被学生的作业提交使用，不能作为任务附件")
+    if allow_shared:
+        return
     q = (
         db.query(AssignmentAttachment.id)
         .execution_options(skip_tenant_filter=True)
@@ -255,7 +259,9 @@ def _remove_unreferenced_upload_files(db: Session, paths) -> None:
     _remove_upload_files([p for p in paths if p and p not in keep])
 
 
-def _sync_attachments(db: Session, a: Assignment, attachments) -> list[str]:
+def _sync_attachments(
+    db: Session, a: Assignment, attachments, allow_shared: bool = False
+) -> list[str]:
     """同步作业附件（传入 [{filename, filepath}, ...]，整体替换旧附件）。
 
     **只收集待删文件，不删文件**：返回被移除附件的 `filepath` 列表，由调用方在
@@ -280,7 +286,9 @@ def _sync_attachments(db: Session, a: Assignment, attachments) -> list[str]:
     ]
     for att in items:
         ensure_upload_path(att["filepath"])
-        _ensure_filepath_not_shared_for_attachment(db, att["filepath"], a.id)
+        _ensure_filepath_not_shared_for_attachment(
+            db, att["filepath"], a.id, allow_shared=allow_shared
+        )
     new_paths = {att["filepath"] for att in items}
     removed = [att.filepath for att in a.attachments if att.filepath and att.filepath not in new_paths]
     a.attachments.clear()
@@ -660,7 +668,13 @@ def get_assignment(db: Session, assignment_id: int, user: User) -> dict:
     return d
 
 
-def create_assignment(db: Session, payload: dict, user: User) -> dict:
+def create_assignment(
+    db: Session,
+    payload: dict,
+    user: User,
+    preserve_group_names: list[str] | None = None,
+    allow_shared_attachments: bool = False,
+) -> dict:
     title = (payload.get("title") or "").strip()
     content = (payload.get("content") or "").strip()
     if not title or not content:
@@ -689,7 +703,7 @@ def create_assignment(db: Session, payload: dict, user: User) -> dict:
     )
     # 新建作业时 `a.attachments` 为空 ⇒ pending 恒为空列表；仍走同一收尾，
     # 是为了让「文件只在提交成功后才删」在两条路径上口径一致（RBT-71）。
-    pending = _sync_attachments(db, a, payload.get("attachments"))
+    pending = _sync_attachments(db, a, payload.get("attachments"), allow_shared=allow_shared_attachments)
     db.add(a)
     audit(db, user, "create_assignment", target=f"布置作业", class_id=class_id)
     db.commit()
@@ -699,7 +713,7 @@ def create_assignment(db: Session, payload: dict, user: User) -> dict:
     # 故在成功 commit 之后自动触发。auto_group 自含 commit；🔴 失败（含算法/写库异常）
     # 必须不影响作业创建 —— 异常兜底吞掉只记 warning，作业照常返回。
     try:
-        group_service.auto_group(db, a, user)
+        group_service.auto_group(db, a, user, preserve_names=preserve_group_names)
     except Exception:
         logger.warning("作业 #%s 自动分组失败（不影响创建）", a.id, exc_info=True)
     d = to_dict(a)
@@ -752,27 +766,30 @@ def update_assignment(db: Session, assignment_id: int, payload: dict, user: User
     return d
 
 
-def transfer_assignment(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
-    """将任务转移到该教师任教的其他班级（任务列表「转班」按钮，2026-11-30）。
+def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
+    """复制任务到该教师任教的其他班级（任务列表「复制」按钮，2026-12-02 口径更正）。
+
+    与旧「转班」的本质区别：**原班任务原样保留**（提交/互评/点评/分组全部不动），
+    目标班生成一份内容相同的新任务——独立 id、独立收提交、独立分组。
 
     口径：
-    - 仅创建者（或管理员）可转移；目标班必须可操作（班主任∪科任）且未毕业；
-    - 🔴 提交不跟过去（2026-11-30 用户拍板）：**已有学生提交也允许转移**，但原班提交
-      及其全部从属数据（互评 / AI 批改 / 教师点评 / 优秀作品+作品评论）随转移**清除**
-      —— 它们全挂在原班学生名下，跟着任务进新班就是跨班悬挂数据；新班从零开始收提交。
-      磁盘文件不直接删：commit 后交给 ``_remove_unreferenced_upload_files``（SEC-03，
-      同一文件被别处引用则保留）；教师点评等文字数据不可恢复，前端弹窗二次确认；
-    - 🔴 归属跟着班级走（RBT-58）：``class_id`` 与 ``school_id`` 必须同步改，只改
-      class_id 会造出「谁都看不见」的幽灵作业（详见 update_assignment 同款注释）；
-    - 分组重建：旧分组按原班生成已失效——整体清空后按新班重跑 ``auto_group``
-      （自含 commit 且内部吞异常，重建失败不影响已完成的转移）；新班人数 <2 时
-      auto_group 静默跳过（grouped=false，两端整块隐藏）。
+    - 仅创建者（或管理员）可复制；目标班必须可操作（班主任∪科任）且未毕业；
+    - 🔴 复用 ``create_assignment`` 完成落库：新任务 school_id 显式取目标班归属
+      （RBT-58 在创建时即满足）、audit("create_assignment") 走同一条链；
+    - 🔴 附件同路径复用需 ``allow_shared_attachments=True``：SEC 防线
+      ``_ensure_filepath_not_shared_for_attachment`` 第 2 条禁令（不得已被其他任务
+      引用）对「本人复制自己的任务」属于误伤——复制者即附件所有者，不存在借名删盘
+      的攻击面；两个任务引用同一路径后，删除侧由 ``_remove_unreferenced_upload_files``
+      引用计数兜底（删掉一个，另一个仍引用 ⇒ 文件保留）；
+    - 提交不复制：新任务从零收提交（2026-11-30 口径延续）；
+    - 分组按新班重跑 ``auto_group``，**源任务组名按 seq 对位沿用**（组数变化多退少补，
+      2026-11-30：组名不丢失）。
     """
     a = db.get(Assignment, assignment_id)
     if not a:
         raise HTTPException(status_code=404, detail="任务不存在")
     if a.created_by != user.id and not is_any_admin(user):
-        raise HTTPException(status_code=403, detail="只能转移自己创建的任务")
+        raise HTTPException(status_code=403, detail="只能复制自己创建的任务")
 
     target_cid = payload.get("target_class_id")
     if isinstance(target_cid, bool) or target_cid is None:
@@ -784,91 +801,51 @@ def transfer_assignment(db: Session, assignment_id: int, payload: dict, user: Us
     if target_cid == a.class_id:
         raise HTTPException(status_code=400, detail="目标班级与当前下发班级相同")
 
-    old_class_id = a.class_id
     cls_row = db.get(Classroom, target_cid)
     if not cls_row:
         raise HTTPException(status_code=400, detail="目标班级不存在")
     ensure_class_operable(db, target_cid)
-    # 教师只能转移到自己负责的班级（班主任∪科任，与 update_assignment 同判据）
+    # 教师只能复制到自己负责的班级（班主任∪科任，与 create_assignment 同判据）
     if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, target_cid):
-        raise HTTPException(status_code=403, detail="只能将任务转移到自己负责的班级")
+        raise HTTPException(status_code=403, detail="只能将任务复制到自己负责的班级")
 
-    # 🔴 提交不跟过去：原班提交+从属数据随转移清除（文件走 commit 后无引用回收）
-    sub_ids = _assignment_submission_ids(db, assignment_id)
-    stale_files: list[str] = []
-    if sub_ids:
-        stale_files = [
-            p
-            for (p,) in db.query(Submission.filepath)
-            .filter(Submission.id.in_(sub_ids), Submission.filepath.isnot(None))
-            .all()
-        ]
-        # 删除顺序自底向上（SQLite 测试库无 FK 级联须显式删；生产 MySQL 有 CASCADE 双保险）：
-        # 互评 → AI 批改 → 教师点评 → 作品评论 → 优秀作品 → 提交。
-        # Query.delete 不经租户注入属预期（transfer 前已做归属/任教校验，按 id 精确作用域）。
-        db.query(PeerReview).filter(PeerReview.submission_id.in_(sub_ids)).delete(
-            synchronize_session=False
-        )
-        db.query(AiGradingResult).filter(AiGradingResult.submission_id.in_(sub_ids)).delete(
-            synchronize_session=False
-        )
-        db.query(SubmissionComment).filter(SubmissionComment.submission_id.in_(sub_ids)).delete(
-            synchronize_session=False
-        )
-        ew_ids = [
-            eid
-            for (eid,) in db.query(ExcellentWork.id)
-            .filter(ExcellentWork.submission_id.in_(sub_ids))
-            .all()
-        ]
-        if ew_ids:
-            db.query(WorkComment).filter(WorkComment.excellent_id.in_(ew_ids)).delete(
-                synchronize_session=False
-            )
-            db.query(ExcellentWork).filter(ExcellentWork.id.in_(ew_ids)).delete(
-                synchronize_session=False
-            )
-        db.query(Submission).filter(Submission.id.in_(sub_ids)).delete(
-            synchronize_session=False
-        )
+    # 源任务组名按 seq 收集（复制体沿用；源任务分组未启用时为空列表，新任务走默认名）
+    source_group_names = [
+        name
+        for (name,) in db.query(AssignmentGroup.name)
+        .filter(AssignmentGroup.assignment_id == assignment_id)
+        .order_by(AssignmentGroup.seq)
+        .all()
+    ]
 
-    a.class_id = target_cid
-    # 🔴 RBT-58：归属永远跟着班级走（跨校转移只有平台超管能到达，同 update_assignment）
-    a.school_id = cls_row.school_id
+    new_payload = {
+        "title": a.title,
+        "description": a.description,
+        "content": a.content,
+        "deadline": a.deadline,
+        "short_name": a.short_name,
+        "class_id": target_cid,
+        "attachments": [
+            {"filename": att.filename, "filepath": att.filepath}
+            for att in (a.attachments or [])
+        ],
+    }
+    d = create_assignment(
+        db,
+        new_payload,
+        user,
+        preserve_group_names=source_group_names,
+        allow_shared_attachments=True,
+    )
     audit(
         db,
         user,
-        "transfer_assignment",
-        target=f"作业#{assignment_id}",
-        detail=(
-            f"下发班级 {old_class_id} → {target_cid}"
-            + (f"；清除原班提交 {len(sub_ids)} 份（含互评/点评/AI 批改/优秀作品）" if sub_ids else "")
-        ),
-        class_id=a.class_id,
+        "copy_assignment",
+        target=f"作业#{assignment_id} → #{d['id']}",
+        detail=f"复制到班级 {target_cid}（源任务保留）",
+        class_id=target_cid,
     )
     db.commit()
-
-    # 删盘收尾（SEC-03：commit 成功后才删，且只删已无任何行引用的路径）
-    _remove_unreferenced_upload_files(db, stale_files)
-
-    # 分组重建：清旧组（显式按 assignment_id 作用域；Query.delete 不经租户注入属预期）
-    db.query(AssignmentGroupMember).filter(
-        AssignmentGroupMember.assignment_id == assignment_id
-    ).delete(synchronize_session=False)
-    db.query(AssignmentGroup).filter(
-        AssignmentGroup.assignment_id == assignment_id
-    ).delete(synchronize_session=False)
-    a.group_seed = None
-    db.commit()
-    try:
-        # auto_group 自含 commit 且内部吞异常；这里再兜一层，保证转移结果不受影响
-        group_service.auto_group(db, a, user)
-    except Exception:
-        logger.warning("transfer_assignment: 分组重建失败", exc_info=True)
-
-    db.refresh(a)
-    d = to_dict(a)
-    d["attachments"] = _attachments_out(a)
     return d
 
 

@@ -66,7 +66,7 @@ export const homeworkApi = {
   assignment: (id) => request.get(`/api/homework/assignments/${id}`),
   createAssignment: (data) => request.post('/api/homework/assignments', data),
   updateAssignment: (id, data) => request.put(`/api/homework/assignments/${id}`, data),
-  transferAssignment: (id, data) => request.post(`/api/homework/assignments/${id}/transfer`, data),
+  copyAssignment: (id, data) => request.post(`/api/homework/assignments/${id}/copy`, data),
   deleteAssignment: (id) => request.delete(`/api/homework/assignments/${id}`),
   submissions: (id, params) =>
     request.get(`/api/homework/assignments/${id}/submissions`, { params }),
