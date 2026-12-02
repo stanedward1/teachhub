@@ -809,6 +809,24 @@ def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) 
     if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, target_cid):
         raise HTTPException(status_code=403, detail="只能将任务复制到自己负责的班级")
 
+    # 🔴 目标班已有同标题+同正文的任务 ⇒ 409（RDB-71：唯一性/状态冲突）。
+    # 同一份任务学生不必做两遍——前端下拉已把这类班过滤掉，这里兜并发与绕过前端的口子。
+    # 判据 = class_id + title + content 三元组（租户注入限定本校）；不限创建者：
+    # 同校同班的同题同文任务无论谁发的，都算「该班已有这个任务」。
+    dup = (
+        db.query(Assignment.id)
+        .filter(
+            Assignment.class_id == target_cid,
+            Assignment.title == a.title,
+            Assignment.content == a.content,
+        )
+        .first()
+    )
+    if dup:
+        raise HTTPException(
+            status_code=409, detail="目标班级已存在相同标题和内容的任务，无需重复复制"
+        )
+
     # 源任务组名按 seq 收集（复制体沿用；源任务分组未启用时为空列表，新任务走默认名）
     source_group_names = [
         name

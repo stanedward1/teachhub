@@ -132,6 +132,15 @@
           :value="c.id"
         />
       </el-select>
+      <el-alert
+        v-if="copyRow && !allAssignmentsLoading && copyableClasses.length === 0"
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin-top: 12px"
+      >
+        没有可复制的班级：你任教的其他班级都已存在相同标题和内容的任务（或仅剩当前班级）。
+      </el-alert>
       <template #footer>
         <el-button @click="copyDialog = false">取消</el-button>
         <el-button
@@ -578,15 +587,42 @@ const copyDialog = ref(false)
 const copyRow = ref(null)
 const copyTarget = ref(null)
 const copying = ref(false)
-// 仅显示自己任教的班级（classes 已是鉴权后的任教班级列表），并排除当前下发班级
+// 教师名下全部任务（用于判定「目标班是否已有相同标题和内容的任务」）：
+// 打开弹窗时拉一次（page_size 上限 200，覆盖绝大多数场景；后端 409 兜底超量并发）
+const allAssignments = ref([])
+const allAssignmentsLoading = ref(false)
+
+// 判定：目标班 cid 是否已存在与 copyRow 同标题+同正文的任务
+function classHasDuplicate(cid) {
+  const row = copyRow.value
+  if (!row) return false
+  return allAssignments.value.some(
+    (x) => x.class_id === cid && x.title === row.title && x.content === row.content
+  )
+}
+
+// 仅显示自己任教的班级（classes 已是鉴权后的任教班级列表）：
+// 排除当前下发班级 + 排除已存在同标题同内容任务的班级（学生不必做两遍）
 const copyableClasses = computed(() =>
-  classes.value.filter((c) => c.id !== copyRow.value?.class_id)
+  classes.value.filter(
+    (c) => c.id !== copyRow.value?.class_id && !classHasDuplicate(c.id)
+  )
 )
 
-function openCopy(row) {
+async function openCopy(row) {
   copyRow.value = row
   copyTarget.value = null
   copyDialog.value = true
+  // 拉全量任务列表做重复判定；失败不阻塞弹窗（后端 409 兜底）
+  allAssignmentsLoading.value = true
+  try {
+    const res = await homeworkApi.assignments({ page: 1, page_size: 200 })
+    allAssignments.value = res.items || []
+  } catch (e) {
+    allAssignments.value = []
+  } finally {
+    allAssignmentsLoading.value = false
+  }
 }
 
 async function doCopy() {
