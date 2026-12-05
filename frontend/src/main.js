@@ -21,7 +21,7 @@ app.use(createPinia())
 registerElementIcons(app)
 if (import.meta.env.DEV) assertMenuIcons()
 
-// `v-loading` 指令显式注册（全项目 35 处使用）：不依赖按需插件对指令的解析，
+// `v-loading` 指令显式注册（全项目数十处使用）：不依赖按需插件对指令的解析，
 // 少一条「插件升级后指令悄悄失效」的隐患。
 app.directive('loading', ElLoading.directive)
 

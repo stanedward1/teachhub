@@ -162,11 +162,9 @@ const historyError = ref(false)
 const reportContent = ref(null)
 const reportTitle = ref('')
 /**
- * 当前正在编辑的历史报告 id（RBT-121）。
- *
- * 后端 `POST /api/reports` 是 **upsert-by-id**：带 id 走 update、不带则 insert。
- * 原实现从不传 id ⇒ 「查看历史报告 → 改一个字 → 保存」会新建一份同名副本，
- * 原报告不动，连点两次还产生两条重复。null = 新建（另存为也用它）。
+ * 当前正在编辑的历史报告 id（RBT-121）。后端 `POST /api/reports` 是 **upsert-by-id**：带 id 走 update、
+ * 不带则 insert —— 从不传 id 会让「查看历史 → 改一个字 → 保存」新建一份同名副本、原报告不动，连点两次
+ * 还会产生两条重复。null = 新建（另存为也用它）。
  */
 const editingReportId = ref(null)
 const saving = ref(false)
@@ -177,18 +175,14 @@ const previewDialog = ref(false)
 const previewHtml = ref('')
 
 /**
- * 「最后一次请求胜出」序号（与 `composables/useCrudList.js` 同款）。
- *
- * `api/request.js` 的并发去重 key 里含 params ⇒「A 班的数据」与「B 班的数据」互不取消。
- * 没有序号保护时，先查 A（慢）、再切到 B，A 的统计会最后落到 `weeklyData` 上：
- * 页面上班级是 B、数字是 A，点「生成周报」还会以 B 的标题装 A 的统计（RBT-101）。
+ * 「最后一次请求胜出」序号（与 `composables/useCrudList.js` 同款）。`api/request.js` 的并发去重 key 含
+ * params ⇒「A 班的数据」与「B 班的数据」互不取消；没有序号保护时，先查 A（慢）、再切到 B，A 的统计会
+ * 最后落到 `weeklyData` 上：页面上班级是 B、数字是 A，点「生成周报」还会以 B 的标题装 A 的统计（RBT-101）。
  */
 let loadSeq = 0
 
-/**
- * 作废在途的周报请求（切换班级 / 打开历史报告时调用）。
- * 只自增序号并复位 loading：被作废的请求回来时 `my !== loadSeq`，不会再写数据。
- */
+/** 作废在途的周报请求（切换班级 / 打开历史报告时调用）：只自增序号并复位 loading —— 被作废的请求
+ * 回来时 `my !== loadSeq`，不会再写数据。 */
 function invalidateLoads() {
   loadSeq += 1
   loading.value = false
@@ -347,17 +341,16 @@ async function loadHistory() {
 }
 
 function viewReport(row) {
-  // 打开历史报告前先作废在途查询：否则上一次「查询数据」的响应会把视图里的
-  // 快照 data 顶掉，看到的是 A 班的数字配 B 班的报告
+  // 打开历史报告前先作废在途查询：否则上一次「查询数据」的响应会把视图里的快照 data 顶掉，看到的是
+  // A 班的数字配 B 班的报告
   invalidateLoads()
   // 🔴 必须记住 id（RBT-121）：保存时带上它才会覆盖本报告，否则后端 upsert
   // 走 insert 分支、历史列表里多出一条同名副本
   editingReportId.value = row.id
   reportTitle.value = row.title
   reportContent.value = row.content || ''
-  // 回填该报告的班级 / 周期 / 数据快照：否则随后点「保存报告」会用当前表单的
-  // classId / dateRange / weeklyData 覆盖出一份与所看报告错位的存档。
-  // 缺字段时防御为 null（保持后端契约不变，仍允许保存）。
+  // 回填该报告的班级 / 周期 / 数据快照：否则随后点「保存报告」会用当前表单的 classId / dateRange /
+  // weeklyData 覆盖出一份与所看报告错位的存档。缺字段时防御为 null（保持后端契约不变，仍允许保存）。
   classId.value = row.class_id ?? null
   dateRange.value = row.week_start && row.week_end ? [row.week_start, row.week_end] : null
   // 列表接口把 data_snapshot 解析后放在 snapshot 字段（reports_service.list_reports）

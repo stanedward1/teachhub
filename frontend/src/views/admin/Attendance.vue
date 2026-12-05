@@ -1,8 +1,7 @@
 <template>
   <div>
-    <!-- 背景：/admin/leaves 原本的菜单文案是「考勤管理」，实际只是请假登记页（RBT-124）。
-         真正的考勤能力（点名 + 统计）此前只有移动端 /m/checkin 与 /m/attendance-stats，
-         PC 管理端完全没有入口 —— 本页补上，并把 /admin/leaves 正名为「请假管理」。 -->
+    <!-- PC 管理端原无考勤入口（只有移动端 /m/checkin、/m/attendance-stats），本页补上点名 + 统计；
+         /admin/leaves 原菜单文案「考勤管理」实为请假登记页，一并正名为「请假管理」（RBT-124）。 -->
     <!-- 班级列表是两页签共用的数据集：它失败时整页都无法取数，故提示条放在 tabs 之外（全局一条） -->
     <el-alert
       v-if="classesError"
@@ -223,16 +222,13 @@ import { formatDate } from '../../utils/date'
 /**
  * PC 端考勤（RBT-124）：点名 + 出勤率统计。
  *
- * 数据口径（后端 `services/attendance_service.py`）：
- * - `list`：返回该班**在籍**学生，未点名的默认「出勤」；
- * - `checkin`：按 student_id upsert，仅接受本班在籍学生；
- * - `summary`：在籍人数 + 区间内状态分布 + 逐日趋势。
+ * 数据口径（`services/attendance_service.py`）：`list` 返回该班**在籍**学生、未点名默认「出勤」；`checkin` 按
+ * student_id upsert 且仅接受本班在籍学生；`summary` 给在籍人数 + 状态分布 + 逐日趋势。
  *
- * 权限口径（`app/permissions.py:197-210` `is_teacher_class_owner`）：
- * 「`Classroom.teacher_id` == 教师 **或** `class_teacher` 表存在该 (class_id, 教师) 行」，
- * 即**班主任 ∪ 科任老师**都放行，与「学校管理员及以上」并列 —— 科任老师访问返回 200，
- * 不是 403。因此菜单项**不设 `need`**（见 menuConfig.js 同处注释）；页面自身的越权防线是
- * 「班级下拉只列 `GET /api/classrooms` 给的班（同样按班主任 ∪ 科任过滤）+ 后端再 403 兜底」。
+ * 权限口径（`app/permissions.py` `is_teacher_class_owner`）：`Classroom.teacher_id` == 教师 **或**
+ * `class_teacher` 存在该 (class_id, 教师) 行 → **班主任 ∪ 科任老师**都放行（与「学校管理员及以上」并列），
+ * 故**科任老师访问返回 200，不是 403**。因此本页菜单项**不设 `need`**（见 menuConfig.js 同处注释）；
+ * 越权防线 = 「班级下拉只列 `GET /api/classrooms` 的班（同样按班主任 ∪ 科任过滤）+ 后端 403 兜底」。
  */
 
 /** 四态枚举，顺序即页面展示顺序（与后端 ATTENDANCE_STATUS 一致）。 */
@@ -253,12 +249,8 @@ const activeTab = ref('checkin')
 const classes = ref([])
 /** 班级下拉是否在请求中：此时表格区应显示骨架屏，而不是「没有可选的班」类文案。 */
 const classesLoading = ref(false)
-/**
- * 班级列表是否加载失败。
- *
- * 必须与「教师真的没带班」区分开：`/api/classrooms` 失败时 classes 也是空数组，
- * 若不单独标记，页面会断言「你还没有带班班级」——把网络故障说成业务事实，且没有重试入口。
- */
+/** 班级列表是否加载失败：须与「教师真的没带班」区分 —— 失败时 classes 同样为空数组，否则页面会把
+ * 网络故障说成「你还没有带班班级」，且没有重试入口。 */
 const classesError = ref(false)
 /** 两个页签共用同一个班级选择（切换页签不会丢上下文）。 */
 const classId = ref(null)
@@ -279,34 +271,20 @@ const summary = ref(null)
 const statsLoading = ref(false)
 const statsError = ref(false)
 
-/**
- * 「最后一次请求胜出」序号守卫（本仓库既有约定，见 mobile/views/Checkin.vue）。
- * 班级/日期快速切换时会并发在途，旧响应晚到不得覆盖新数据 ——
- * 否则点名表可能显示 A 班的名单、class_id 却是 B 班，提交即写错班。
- */
+/** 「最后一次请求胜出」序号守卫（本仓库既有约定，同 mobile/views/Checkin.vue）：快速切班/切日期会
+ * 并发在途，旧响应晚到不得覆盖新数据 —— 否则表里是 A 班名单、class_id 却是 B 班，提交即写错班。 */
 let checkinSeq = 0
 let statsSeq = 0
 
-/**
- * 已成功加载的「班级|日期」key。
- *
- * 双职责：
- * 1. 切页签时判断是否需要重新取数（key 相同则跳过，避免抹掉老师已改的状态）；
- * 2. 提交前二次确认「表里的名单确实属于当前班级+日期」，防止切班在途时错班写库。
- */
+/** 已成功加载的「班级|日期」key。双职责：① 切页签时判断是否需重新取数（key 相同则跳过，避免抹掉
+ * 老师已改的状态）；② 提交前二次确认「表里的名单确实属于当前班级+日期」，防切班在途时错班写库。 */
 let checkinLoadedKey = ''
 let statsLoadedKey = ''
 
-/**
- * 两个页签各自「是否成功加载过一次」。
- *
- * 用来决定失败提示归谁显示（永不复位）：
- * - 从未成功过 → 首屏失败，交给 `StateView` 的错误态（此时 `revealed=false`，错误态正常显示）；
- * - 成功过再失败 → `revealed` 已为 true，`StateView` 的错误态永不再出现，
- *   由页面顶部的 `.refresh-alert` 承担（含「重试」）。
- * 不能改用「items 是否为空」判断：空班（成功加载但 0 学生）会被误判成首屏失败，
- * 导致换班失败时零提示、也没有重试入口。
- */
+/** 两个页签各自「是否成功加载过一次」（永不复位），用来决定失败提示归谁显示：从未成功过 → 首屏失败，
+ * 交给 `StateView` 错误态（此时 `revealed=false`）；成功过再失败 → `revealed` 已 true、`StateView`
+ * 错误态永不再现，由顶部 `.refresh-alert` 承担（含重试）。不能改用「items 是否为空」判断：空班
+ * （成功加载但 0 学生）会被误判成首屏失败，导致换班失败时零提示、也没有重试入口。 */
 let checkinEverLoaded = false
 let statsEverLoaded = false
 
@@ -318,14 +296,10 @@ const statusCounts = computed(() => {
   return STATUS_LIST.map((name) => ({ name, count: map[name], type: STATUS_TAG_TYPE[name] }))
 })
 
-/**
- * 点名页签的空态文案：三种成因必须区分，否则会互相误导。
- * - 不带任何班的教师（如纯行政/新入职）**永久**看到「该班暂无在籍学生」是错的；
- * - 首屏 /api/classrooms 在途或班级未选中时也不该说「该班无学生」。
- */
+/** 点名页签空态文案：三种成因必须区分，否则互相误导 —— 不带班的教师（纯行政/新入职）**永久**看到
+ * 「该班暂无在籍学生」是错的；`/api/classrooms` 在途或班级未选中时也不该说「该班无学生」。 */
 const checkinEmptyText = computed(() => {
-  // 只陈述事实，不写「请重试」：重试入口统一由 el-tabs 之外那条全局横幅承载，
-  // 两处都强调会变成同一件事说两遍（横幅红条 + 空态文案 + 按钮 = 页面像没做完）
+  // 只陈述事实、不写「请重试」：重试入口统一由 tabs 之外的全局横幅承载，两处都强调 = 同一件事说两遍
   if (classesError.value) return '班级列表加载失败'
   if (!classes.value.length) return '你还没有带班班级，无法点名'
   if (!classId.value) return '请先选择班级'
@@ -340,13 +314,9 @@ const statsEmptyText = computed(() => {
   return '暂无考勤数据'
 })
 
-/**
- * 失败提示条文案：有无旧数据说法不同。
- *
- * 为什么必须自己起一条 banner：`StateView` 的 `showError = error && !revealed`，
- * 首屏成功过一次后 `revealed` 永为 true，`:error` 再也不会渲染错误态 —— 「有内容后刷新失败」
- * 只能靠这条行内提示 + 重试，否则会静默显示旧数据。
- */
+/** 失败提示条文案：有无旧数据说法不同。必须自起一条 banner —— `StateView` 的 `showError = error &&
+ * !revealed`，首屏成功过后永远不再渲染错误态，「有内容后刷新失败」只能靠这条行内提示 + 重试，
+ * 否则会静默显示旧数据。 */
 const checkinAlertText = computed(() =>
   items.value.length ? '刷新失败，当前显示的是上次加载的数据' : '加载失败，请重试'
 )
@@ -403,10 +373,8 @@ async function loadClasses() {
   }
   if (classes.value.length && !classId.value) {
     classId.value = classes.value[0].id
-    // 必须按**当前页签**取数：只调 loadCheckin 的话，「在统计页签点重试班级列表」
-    // 会让 stats 一次都没请求过（summary 仍为 null、statsError 为 false），
-    // 于是 StateView 的 :empty 成立 → 显示「暂无考勤数据」。
-    // 这是把「没加载」说成「没有」，与 VUE-16 同一类病。
+    // 必须按**当前页签**取数：只调 loadCheckin 的话，「在统计页签点重试班级列表」会让 stats 一次都
+    // 没请求过（summary 仍 null、statsError 为 false）→ :empty 成立 → 把「没加载」说成「没有」（同 VUE-16）
     if (activeTab.value === 'stats') await loadSummary()
     else await loadCheckin()
   }
@@ -435,14 +403,12 @@ async function loadCheckin() {
     checkinEverLoaded = true
   } catch (e) {
     if (seq !== checkinSeq) return
-    // 只置错误标志：**不清 items、也不写 checkinLoadedKey**。
-    // - 保留 items：`StateView` 的 error 态条件是 `error && !revealed`，首屏成功过之后
-    //   永不再显示；若这里清空，同班刷新失败会被伪装成空态「该班暂无在籍学生」且无重试入口。
-    // - 保留 key：submit() 的「名单是否属于当前班级/日期」校验依赖它。同班刷新失败时表里
-    //   就是本班数据，允许提交；若在这里清空 key，会把老师误判成「名单还在加载」并挡住提交。
-    // - 换班/换日期的「残留旧班名单」问题不靠这里解决：onClassChange / onDateChange 已在
-    //   请求前清空 items 与 key，所以那两种失败天然落在「无数据 + error」分支。
-    // - 首屏失败（items 本就为空）由 StateView 错误态 + @retry 承担；全局拦截器已弹过详情。
+    // 只置错误标志：**不清 items、也不写 checkinLoadedKey**。保留 items：`StateView` 的 error 态含
+    // `!revealed`，首屏成功过后永不再显示，清空会把同班刷新失败伪装成空态且无重试入口；保留 key：
+    // submit() 的「名单属于当前班级/日期」校验依赖它，清空会把老师误判成「名单还在加载」并挡住提交
+    // （同班刷新失败时表里就是本班数据、本可提交）。换班/换日期的残留旧班名单不靠这里解决 ——
+    // onClassChange / onDateChange 已在请求前清空 items 与 key，那两种失败天然落在「无数据 + error」；
+    // 首屏失败由 StateView 错误态 + @retry 承担，全局拦截器已弹过详情。
     error.value = true
   } finally {
     if (seq === checkinSeq) loading.value = false
@@ -474,9 +440,8 @@ async function loadSummary() {
     statsEverLoaded = true
   } catch (e) {
     if (seq !== statsSeq) return
-    // 同 loadCheckin：保留 summary 与 statsLoadedKey，只置错误标志。
-    // 换班/换区间残留的旧汇总由 onClassChange / onPresetChange / onCustomChange 在请求前
-    // 清空 summary 解决（那里已把 summary 置 null），不在这里清。
+    // 同 loadCheckin：保留 summary 与 statsLoadedKey，只置错误标志。换班/换区间残留的旧汇总由
+    // onClassChange / onPresetChange / onCustomChange 在请求前置 null 解决，不在这里清。
     statsError.value = true
   } finally {
     if (seq === statsSeq) statsLoading.value = false
@@ -484,10 +449,8 @@ async function loadSummary() {
 }
 
 /**
- * 班级变更：**先清空再请求**。
- *
- * 换班即换数据集 —— 只清 key 不清数据的话，「A→B 且 B 的请求失败」会让下拉显示 B 班、
- * 表格里仍是 A 班学生（提交虽被 key 校验拦住，但界面在骗人）。先清空后，这种场景天然
+ * 班级变更：**先清空再请求**。换班即换数据集 —— 只清 key 不清数据的话，「A→B 且 B 请求失败」会让
+ * 下拉显示 B 班、表格里仍是 A 班学生（提交虽被 key 校验拦住，但界面在骗人）。先清空后该场景天然
  * 落到「无数据 + error」分支，与「同班刷新失败（有旧数据）」由数据本身区分，无需标志位。
  */
 function onClassChange() {
@@ -550,19 +513,16 @@ function markAll(status) {
  * 提交点名：仅提交本班在籍学生的合法状态。
  *
  * 必须校验后端返回的 `count` / `skipped`（VUE-16 四层缺口的 PC 端同型残留）：
- * `attendance_service.checkin` 对「不属本班 / 已退学 / 学生不存在」的记录是**静默跳过**的，
- * 于是一份全错班的 payload 会返回 200 + `count: 0`，若这里无条件报成功，老师会看到
- * 「点名成功」而当天考勤一条未写库。三档判定与 `mobile/views/Checkin.vue` 的 `submit()`
- * 保持同一口径：
- * - `count <= 0`    → 提示失败，绝不报成功；
- * - `count < 总数`  → 提示「仅记录 X/Y 人」（+ 被跳过人数），不报成功；
- * - `count === 总数` → 成功（此时 skipped 必为 0：每条记录非 saved 即 skipped）。
+ * `attendance_service.checkin` 对「不属本班 / 已退学 / 学生不存在」的记录是**静默跳过**的，于是一份
+ * 全错班的 payload 会返回 200 + `count: 0`；若这里无条件报成功，老师会看到「点名成功」而当天考勤
+ * 一条未写库。三档判定与 `mobile/views/Checkin.vue` 的 `submit()` 同口径：
+ * `count <= 0` → 提示失败，绝不报成功；`count < 总数` → 「仅记录 X/Y 人」（+ 被跳过人数）；
+ * `count === 总数` → 成功（此时 skipped 必为 0：每条记录非 saved 即 skipped）。
  */
 async function submit() {
   if (!classId.value) return ElMessage.warning('请先选择班级')
   if (!items.value.length) {
-    // 区分「真没学生」与「没加载上」：切班/换日期失败时 items 已被清空（error=true），
-    // 此时说「该班暂无在籍学生」是在说假话，老师会以为班里没学生而不是加载失败。
+    // 区分「真没学生」与「没加载上」：切班/换日期失败时 items 已清空（error=true），此时说「暂无在籍学生」等于说假话
     return ElMessage.warning(
       error.value ? '名单加载失败，请先点上方的「重试」重新加载' : '该班暂无在籍学生'
     )
@@ -602,8 +562,7 @@ async function submit() {
       statsLoadedKey = ''
     }
   } catch (e) {
-    // 全局拦截器已弹出后端错误详情，这里补一条面向老师的收尾提示，
-    // 避免「点了提交什么都没发生」；loading 在 finally 里解除。
+    // 全局拦截器已弹后端详情，这里补一条面向老师的收尾提示，避免「点了提交什么都没发生」；loading 在 finally 解除
     ElMessage.error('点名提交失败，请重试')
   } finally {
     saving.value = false

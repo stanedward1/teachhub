@@ -232,9 +232,9 @@ const error = ref(false)
 const dialog = ref(false)
 const editing = ref(null)
 const saving = ref(false)
-// 正在上传的附件数：上传是异步的，若用户在传完之前点「保存」，新附件不在
-// form.attachments 里 ⇒ 保存后只剩之前那几个（表现为「传了新文件却只显示一个」）。
-// 上传期间禁用保存，并在 doUpload 的 finally 里复位，失败也不会卡死。
+// 正在上传的附件数：上传是异步的，若用户在传完之前点「保存」，新附件不在 form.attachments 里 ⇒
+// 保存后只剩之前那几个（表现为「传了新文件却只显示一个」）。上传期间禁用保存，doUpload 的 finally
+// 里复位，失败也不会卡死。
 const uploadingCount = ref(0)
 const form = reactive({
   title: '',
@@ -247,10 +247,9 @@ const form = reactive({
 })
 
 onMounted(async () => {
-  // 用**已鉴权**的班级列表（GET /api/classrooms，依赖 require_teacher）替代公共端点
-  // /api/meta/classes：后者无需登录即可访问，未传 school_id 时曾返回**全部学校**的班级；
-  // 收紧后未传即返回空。本页需要的正是「当前登录上下文可见的班级」（管理员=本校全部，
-  // 教师=自己负责的）。graduated=false 与旧端点「仅未毕业班级」的口径保持一致。
+  // 用**已鉴权**的班级列表（GET /api/classrooms，依赖 require_teacher）替代公共端点 /api/meta/classes：
+  // 后者无需登录即可访问，未传 school_id 时返回**全部学校**的班级（收紧后未传即返回空）。本页需要的正是
+  // 「当前登录上下文可见的班级」（管理员=本校全部，教师=自己负责的）；graduated=false 与旧端点口径一致。
   // 包 try/catch：班级列表拉取失败不应阻断下方 load()（与登录页 loadClasses 同范式）。
   try {
     const res = await studentApi.classrooms({ graduated: 'false' })
@@ -386,13 +385,12 @@ function openCreate() {
 }
 
 async function openEdit(row) {
-  // 🔴 列表接口（GET /api/homework/assignments）只返回 attachment_count，**不含**
-  // attachments 数组；而保存时后端 `_sync_attachments` 是「整体替换」语义
-  // （先 clear 再重填，被移除的附件在 commit 后物理删除）。
-  // 若直接用列表行回填，form.attachments 恒为空 ⇒ 编辑任意字段都会清空全部附件。
-  // 因此必须先取详情（含 attachments）再打开弹窗；取不到就中止，绝不用空数组覆盖。
-  // 注意：不要写成 `let attachments = []` —— 初值永远不会被读到（try 成功即覆盖、
-  // 失败直接 return），eslint 的 no-useless-assignment 会因此让 `npm run lint` 整体失败。
+  // 🔴 列表接口（GET /api/homework/assignments）只返回 attachment_count，**不含** attachments 数组；
+  // 而保存时后端 `_sync_attachments` 是「整体替换」语义（先 clear 再重填，被移除的附件在 commit 后物理
+  // 删除）。若直接用列表行回填，form.attachments 恒为空 ⇒ 编辑任意字段都会清空全部附件。因此必须先取详情
+  // （含 attachments）再打开弹窗；取不到就中止，绝不用空数组覆盖。
+  // 注意：不要写成 `let attachments = []` —— 初值永远不会被读到（try 成功即覆盖、失败直接 return），
+  // eslint 的 no-useless-assignment 会因此让 `npm run lint` 整体失败。
   let attachments
   try {
     const detail = await homeworkApi.assignment(row.id)
@@ -424,8 +422,7 @@ async function doUpload({ file }) {
     form.attachments.push({ filename: res.filename, filepath: res.filepath })
     ElMessage.success('附件上传成功')
   } catch {
-    // 失败原因由全局拦截器统一提示（含扩展名不在白名单、超过 20MB 等）；
-    // 这里只保证计数复位，不吞掉状态
+    // 失败原因由全局拦截器统一提示（含扩展名不在白名单、超过 20MB 等）；这里只保证计数复位，不吞掉状态
   } finally {
     uploadingCount.value -= 1
   }
@@ -438,8 +435,7 @@ function removeAttachment(i) {
 async function save() {
   if (!form.title || !form.content) return ElMessage.warning('请填写标题和内容')
   if (!form.class_id) return ElMessage.warning('请选择下发班级')
-  // 附件还在上传时保存，会把「还没进 form.attachments」的文件漏掉（按钮已置灰，
-  // 这里再兜一层，覆盖回车/程序化触发等路径）。
+  // 附件还在上传时保存，会把「还没进 form.attachments」的文件漏掉（按钮已置灰，这里再兜一层，覆盖回车 / 程序化触发等路径）
   if (uploadingCount.value > 0) return ElMessage.warning('附件正在上传，请稍候再保存')
   saving.value = true
   try {
@@ -468,8 +464,7 @@ const picked = ref(null)
 const rollingName = ref('')
 const pickedIds = ref([])
 let rollTimer = null
-// 定格定时器（setTimeout）的 id：与 rollTimer 一样必须在卸载/重抽前清理，
-// 否则弹窗关闭或组件卸载后它仍会触发并写 picking/picked
+// 定格定时器（setTimeout）的 id：与 rollTimer 一样必须在卸载/重抽前清理，否则弹窗关闭或组件卸载后它仍会触发并写 picking/picked
 let rollStopTimer = null
 
 function stopRolling() {
@@ -542,8 +537,8 @@ function openDistribution(row) {
 }
 
 // ---------------- 复制任务到其他班 ----------------
-// 弹窗已拆至 components/AssignmentCopyDialog.vue（候选班查询 → 过滤 → 提交与 409
-// 处理在组件内闭环）；本页只留挂载点，copied 后刷新列表。
+// 弹窗已拆至 components/AssignmentCopyDialog.vue（候选班查询 → 过滤 → 提交与 409 处理在组件内闭环）；
+// 本页只留挂载点，copied 后刷新列表。
 const copyDialog = ref(false)
 const copyRow = ref(null)
 

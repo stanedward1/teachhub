@@ -54,15 +54,14 @@ const routes = [
         component: () => import('../views/student/SubmissionDetail.vue'),
       },
       {
-        // 路径沿用 /practice：学生书签与历史链接不能失效，页面语义已升级为「学习资源」
-        // （编程 / 打字 / 图文新闻 / 法治 / 科普 / 职教，由后端 meta 下发分组）
+        // 路径沿用 /practice：学生书签与历史链接不能失效（页面语义已升级为「学习资源」，分组由后端 meta 下发）
         path: 'practice',
         name: 'practice',
         component: () => import('../views/student/Practice.vue'),
       },
       {
-        // 在线测验：列表 → 作答 → 成绩。与 /homework（上机作业）并列而非合并，
-        // 因为测验有独立的三段流程（限时作答、自动判分、逐题解析）。
+        // 在线测验：列表 → 作答 → 成绩，与 /homework（上机作业）并列而非合并 —— 有独立的三段流程
+        // （限时作答、自动判分、逐题解析）。
         path: 'quizzes',
         name: 'student-quizzes',
         component: () => import('../views/student/QuizList.vue'),
@@ -302,8 +301,8 @@ const routes = [
   },
 
   // ============ 错误页 ============
-  // 403 无权限专页：不设 meta 门控 —— 能到这里的都是已登录用户（守卫 403 分支跳转），
-  // 路径不在 /admin、/m、学生端前缀内，不会与登录/角色门控形成死循环。
+  // 403 无权限专页：不设 meta 门控 —— 能到这里的都是已登录用户，路径不在 /admin、/m、学生端前缀内，
+  // 不会与登录/角色门控形成死循环。
   {
     path: '/403',
     name: 'forbidden',
@@ -326,10 +325,9 @@ const router = createRouter({
 router.beforeEach((to) => {
   const hasToken = !!getToken()
   const user = getUser()
-  // 统一用**归一化后**的路径做归属判断与门控比对：`to.path` 会原样保留用户输入的大小写
-  // 与尾斜杠，而 vue-router 的匹配是「大小写不敏感 + strict:false」—— 直接拿 `to.path`
-  // 比会被 `/ADMIN/users`、`/admin/users/` 绕过（后者连登录拦截一起跳过）。
-  // 注意：仅用于**比对**；跳转目标与回跳参数仍用 `to.fullPath` 保留原始形态。
+  // 归属判断与门控比对统一用**归一化后**的路径：`to.path` 原样保留用户输入的大小写与尾斜杠，直接比
+  // 会被 `/ADMIN/users`、`/admin/users/` 绕过（后者连登录拦截一起跳过；细节见 normalizeRoutePath）。
+  // 仅用于**比对** —— 跳转目标与回跳参数仍用 `to.fullPath` 保留原始形态。
   const path = normalizeRoutePath(to.path)
   const isTeacherArea = path.startsWith('/admin') || path.startsWith('/m')
   const isMobileArea = path.startsWith('/m')
@@ -356,14 +354,10 @@ router.beforeEach((to) => {
     if (user?.must_change_password && path !== pwdPath) {
       return { path: pwdPath, query: { first: 1 } }
     }
-    // 角色门控：与侧边栏菜单**同一口径**（由 MENU 的 need 派生，见 menuConfig）。
-    // 菜单隐藏只是「看不见」，手输 URL 依旧可以直达 —— 这里补上真正的可达性拦截：
-    //   need=admin        → 学校管理员及以上（/admin/users、/admin/settings）
-    //   need=platform     → 仅平台超管（/admin/schools、/admin/platform-settings）
-    //   need=head_teacher → 学校管理员及以上**或**班主任（/admin/audit-logs）
-    //                       后端刻意允许班主任查看本班审计日志（科任老师 403），
-    //                       故此处不能用 isSchoolAdmin 一刀切 —— 那会把班主任的能力封掉。
-    // 判定逻辑放在 menuConfig.routeDenied（纯函数，可单测），避免与菜单过滤各写一份。
+    // 角色门控：与侧边栏菜单**同一口径**（由 MENU 的 need 派生）。菜单隐藏只是「看不见」，手输 URL
+    // 依旧可直达 —— 这里补上真正的可达性拦截。need 语义见 menuConfig；其中 head_teacher 不能用
+    // isSchoolAdmin 一刀切：后端刻意允许班主任查看本班审计日志（科任老师 403），一刀切会封掉班主任。
+    // 判定走 menuConfig.routeDenied（纯函数，可单测），避免与菜单过滤各写一份。
     // 后端各写接口另有 require_school_admin / require_super_admin 门槛，本处是第二道防线。
     if (!isMobileArea) {
       const denied = routeDenied(path, {
@@ -372,8 +366,7 @@ router.beforeEach((to) => {
         isHeadTeacher: isTeacherHead(),
       })
       if (denied) {
-        // 跳 403 专页（仅 admin 区域会走到这里；mobile 区域不受影响）。
-        // /403 不在受控前缀内，守卫对其直接放行，不会形成重定向死循环。
+        // 跳 403 专页（仅 admin 区域走到这里）；/403 不在受控前缀内，守卫直接放行，不会重定向死循环。
         return { path: '/403' }
       }
     }

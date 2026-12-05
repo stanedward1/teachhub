@@ -226,7 +226,7 @@ class AiCompanionAskIn(BaseModel):
 
 # ============ 成绩 ============
 # 分数上下界取 `app.constants.SCORE_MIN/SCORE_MAX`（唯一真源，与统计分段共用同一区间）。
-# ⚠️ 此前这里是裸 `le=150`，而统计分段只覆盖 0-100 ⇒ 105/120 分能入库却在看板消失（RBT-37）。
+# ⚠️ 别写回裸 `le=150`：统计分段只覆盖 0-100，105/120 分能入库却在看板消失（RBT-37）。
 class ScoreIn(BaseModel):
     student_id: int = Field(..., gt=0)
     subject: str = Field("未分类", max_length=50)
@@ -635,11 +635,9 @@ class StudentCommentOut(_ORMOut):
 # ============================================================
 # 读接口响应模型（SMP-50 试点，2026-11-04）
 #
-# 背景（2026-11-23 实测）：185 个 operation 里有 **13 个**声明了 response_model
-#   = 10 个写接口（回显刚写的那一行）+ 3 个读接口（本节这 3 个试点）
-# 其余 172 个（列表/详情）在 OpenAPI 里响应体为空 —— 渐进推进，不一次性铺开。
-# 注：在线测验（11）+ 数据库备份（6）新增的 22 个 operation 均未声明 response_model，
-#     故分子仍是 13、分母从 163 涨到 185。补契约时同步改这两个数字。
+# 现状（2026-12 实测）：202 个 operation 里仅 **13 个**声明了 response_model
+#   = 10 个写接口（回显刚写的那一行）+ 3 个读接口（本节这 3 个试点）；
+# 其余（列表/详情）在 OpenAPI 里响应体为空 —— 渐进推进，不一次性铺开。
 # 复核（改数字前请先跑，别照抄）：
 #   python -c "from app.main import app; s=app.openapi(); print(sum(1 for p in s['paths'].values() for m,o in p.items() if m in ('get','post','put','delete','patch') and (o.get('responses',{}).get('200') or {}).get('content',{}).get('application/json',{}).get('schema')))"
 # 本节先给**前端最依赖的 3 个读接口**补契约：
@@ -762,9 +760,6 @@ class RefreshIn(BaseModel):
 
 
 # ============ 在线测验请求体（R-6，2026-11-26） ============
-# 背景：这批接口原先一律 `payload: dict`，OpenAPI 里请求体是 `{}`（前端无从对照），
-# 类型错误要到 service 才报，`isinstance(x, bool)` 这类坑还得每个字段重写一遍。
-#
 # 分工：**schema 只做类型层**；业务规则（选项 key 唯一、答案必须落在选项内、分值钳位、
 # 及格分不超满分）继续由 service 判定，两者的报错文案不重叠。
 #
@@ -873,8 +868,8 @@ class RestoreIn(BaseModel):
     ``confirm`` 必须是「恢复」二字 —— 不可回滚操作，前端让用户手输。
 
     🔴 这里**只声明类型、不做取值校验**，由 ``backup_service.restore_backup``
-    抛 400 并给出中文文案。原因：``main.py:230`` 的 ``RequestValidationError`` 处理器
-    会把所有 Pydantic 错误统一改写成「参数校验失败：confirm」，具体 msg 到不了前端 ——
+    抛 400 并给出中文文案。原因：``main.py::validation_exception_handler`` 会把所有
+    Pydantic 错误统一改写成「参数校验失败：confirm」，具体 msg 到不了前端 ——
     而这条提示恰恰要告诉用户「请输哪两个字」，不能丢。同理也没用
     ``Literal["恢复"]``（它同样会被归一）。
     """
@@ -885,7 +880,7 @@ class RestoreIn(BaseModel):
 # ============ dict-body 迁移请求模型（2026-12-05 APIFLASK 审查 🟠，25 端点） ============
 # 范式（与上方 RestoreIn 同一哲学）：**模型只声明类型、不做取值校验**——
 # 取值/业务校验（400 + 中文文案，被测试/前端依赖）全部留在 service 层；
-# 类型不合规 ⇒ main.py:230 全局处理器统一 422「参数校验失败：字段」。
+# 类型不合规 ⇒ ``main.py::validation_exception_handler`` 统一 422「参数校验失败：字段」。
 # 🔴 路由侧一律 ``payload.model_dump(exclude_unset=True)`` 传 service：
 # 「键存在 vs 缺失」「显式 null vs 缺失」语义由此保留（复制任务的
 # ``"deadline" in payload``、班级更新 ``"teacher_id" in payload`` 清空语义均靠它）。

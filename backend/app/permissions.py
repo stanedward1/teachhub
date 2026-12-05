@@ -446,14 +446,12 @@ def get_student_by_account(db: Session, user: User) -> Student | None:
     ``execution_options(skip_tenant_filter=True)`` 的查询，或平台超管分支加载过，
     则 ``db.get`` 直接返回缓存对象、**零 SQL、零事件** ⇒ 过滤无从生效。
 
-    这条推理的规模有多大，请**现算，别引用历史数字**（RDB-62：本注释原写「全项目 16 处」，
-    2026-11-03 复核已在 25 处量级，多出来的正是 AI 链路）：
+    这条推理的规模有多大，请**现算，别引用历史数字**（RDB-62：本注释里的分布数字已漂过
+    一次，照抄即错）：
 
     ```
     grep -rn "skip_tenant_filter=True" app --include=*.py | wc -l
-    # 2026-11-04 实测 27 行 = 代码调用 25 处 + 本文件 docstring 里的 2 处说明文字
-    # 25 处分布：ai_grading 7 + homework_service 7 + platform_settings 5
-    #           + auth_service 3 + ai_analysis 2 + admin_service 1
+    # 2026-12 实测 27 行 = 代码调用 25 处 + 本文件 docstring 里的 2 处说明文字
     ```
 
     （注：``skip_tenant_filter`` 见 ``app/tenant.py::_apply_tenant_filter``。）

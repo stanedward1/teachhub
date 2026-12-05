@@ -280,8 +280,7 @@ def create_schedule(db: Session, payload: dict, user: User) -> dict:
         raise HTTPException(status_code=400, detail="节次应为 1-12")
     x = Schedule(
         class_id=payload["class_id"],
-        # 显式继承父资源（班级）的租户归属：超管（school_id=None）上下文下
-        # before_flush 不会回填，落 NULL 会导致该行对所有租户都不可见。
+        # 显式继承父资源（班级）的租户归属：超管（school_id=None）上下文下 before_flush 不会回填，落 NULL 会对所有租户不可见。
         school_id=classroom.school_id,
         day_of_week=day_of_week,
         period=period,
@@ -375,8 +374,7 @@ def create_activity(db: Session, payload: dict, user: User) -> dict:
     title = (payload.get("title") or "").strip()
     if not title:
         raise HTTPException(status_code=400, detail="活动标题不能为空")
-    # 班级必填：activities.class_id 为 NOT NULL，缺省时原会触发 IntegrityError
-    # 被统一转成 409（语义错误），这里提前校验为 400。
+    # 班级必填：activities.class_id 为 NOT NULL，缺省时原会触发 IntegrityError 被转成 409（语义错误）。
     class_id = payload.get("class_id")
     if not class_id:
         raise HTTPException(status_code=400, detail="请选择班级")
@@ -511,9 +509,8 @@ def create_return_record(db: Session, payload, user: User) -> dict:
     audit(db, user, "create_return_record", target=f"新增返校-{student_name(db, x.student_id)}", student_id=x.student_id, detail=f"返校日期：{x.return_date or ''}；事由：{(x.reason or '')[:50]}")
     db.commit()
     db.refresh(x)
-    # FA-13：ReturnRecordOut.return_date / created_at 已是原生 date / datetime，
-    # 由 FastAPI jsonable_encoder 输出 ISO 串（与本端点列表接口同一条路径），
-    # 不再需要 stringify_dates 中间层。
+    # FA-13：ReturnRecordOut.return_date / created_at 已是原生 date / datetime，由 FastAPI
+    # jsonable_encoder 输出 ISO 串（与本端点列表接口同一条路径），不再需要 stringify_dates 中间层。
     return attach_student(db, to_dict(x), x.student_id)
 
 
@@ -614,8 +611,7 @@ def summarize_performances(
     if ptype:
         stmt = stmt.where(Performance.ptype == ptype)
 
-    # `with_only_columns` 保留原 FROM 与全部 where（等同 Query.with_entities），
-    # 聚合结果仍是一次往返、一条 SQL
+    # `with_only_columns` 保留原 FROM 与全部 where（等同 Query.with_entities），聚合仍是一次往返。
     row = db.execute(
         stmt.with_only_columns(
             func.coalesce(func.sum(Performance.points), 0),

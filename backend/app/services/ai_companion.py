@@ -434,11 +434,10 @@ def _load_context(db: Session, assignment: Assignment, cred) -> dict:
         remaining = MAX_ATTACHMENT_CHARS - used
         if remaining <= 0:
             break
-        # 🔴 学伴**没有** vision 管线：图片附件不送模型。这里必须**提前跳过**（不调用
-        # `extract_attachment`）—— 否则 `vision_enabled=True` 时它仍会读盘 + 把整张图片
-        # base64 编码成 data URL（CPU/内存白做），而结果反正被丢弃；更糟的是模型与学生
-        # 都得不到任何说明，模型可能编造「我看到了图」。跳过后由 system prompt 的
-        # `image_attachment_count` 说明如实告知模型「你看不到图」。
+        # 🔴 学伴**没有** vision 管线：这里必须**提前跳过**（不调用 `extract_attachment`）——
+        # 否则 `vision_enabled=True` 时它仍会读盘 + base64 成 data URL（CPU/内存白做），结果反正
+        # 被丢弃，而模型与学生都得不到任何说明，模型可能编造「我看到了图」。跳过后由 system prompt
+        # 的 `image_attachment_count` 如实告知模型「你看不到图」。
         # 扩展名判定与 `extract_attachment` 逐字同源（`filename or filepath`，小写）。
         ext = os.path.splitext(att.filename or att.filepath or "")[1].lower()
         if ext in IMAGE_EXTS or ext in UNSUPPORTED_IMAGE_EXTS:
@@ -814,10 +813,10 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
     # 步骤 4：**三闸门**额度判定（每生配额 → 学校闸 → 平台池，
     # docs/DESIGN-AI校级能力.md §3 D4.1；每生/平台池语义见 docs/DESIGN-AI学伴配额.md §6.5）
     # 顺序「先每生、再学校、后平台池」保证 429 文案正确（D4/D5）；任一不足都 429，零外呼。
-    # 🔴 每生配额生效的前提是「能唯一定位学生」（`student.id` 是稳定身份锚点）。
-    #   路由挂了 require_student ⇒ role 必为 student ⇒ `_resolve_student` 已解析（否则其
-    #   自身抛 403）。若走到这里 student 仍为 None（角色异常），禁用每生配额会落到
-    #   `student_id=0`（把所有异常算到同一「学生 0」头上）——故此处硬抛 403，见 §6 表 6.4。
+    # 🔴 每生配额生效的前提是「能唯一定位学生」（`student.id` 是稳定身份锚点）：路由挂了
+    # require_student ⇒ role 必为 student ⇒ `_resolve_student` 已解析（否则自身抛 403）。若走到
+    # 这里仍为 None（角色异常），禁用每生配额会落到 `student_id=0`（把所有异常算到同一「学生 0」
+    # 头上）—— 故此处硬抛 403，见 §6 表 6.4。
     if student is None:
         raise HTTPException(status_code=403, detail=_MSG_NO_STUDENT_PROFILE)
 
@@ -924,11 +923,10 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
             completion_tokens=usage.get("completion_tokens"),
         )
     )
-    # 🔴 先取值、后提交：`turn_count` / `id` 必须在 `db.commit()` **之前**读出 ——
-    # commit 后 ORM 默认 `expire_on_commit=True`，读这两者会触发一次 refresh 查询；
-    # 一旦该查询异常就会冒泡 500，而消息其实已落库、额度已扣 ⇒ 学生重试会再扣一次。
-    # 与 `_finalize_turn` 的「收尾吞异常」口径一致：把取值前移到提交前，彻底去掉
-    # 这条失败路径（消息与轮数随后一次 commit 落库）。
+    # 🔴 先取值、后提交：`turn_count` / `id` 必须在 `db.commit()` **之前**读出 —— commit 后
+    # `expire_on_commit=True`，读这两者会触发 refresh 查询，一旦异常就冒泡 500，而消息已落库、
+    # 额度已扣 ⇒ 学生重试再扣一次。取值前移到提交前，彻底去掉这条失败路径（与 `_finalize_turn`
+    # 的「收尾吞异常」口径一致）。
     turns = int(conversation.turn_count or 0) + 1
     conversation_id = conversation.id
     db.commit()

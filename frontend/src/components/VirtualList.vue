@@ -21,15 +21,9 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 /**
- * VirtualList — 固定行高长列表虚拟滚动（窗口化）组件。
- *
- * 仅渲染可视区域及其上下 buffer 范围内的行，用上下 padding 撑起总高，
- * 在渲染成千上万条数据时保持流畅，且 DOM 节点数量恒定。
- *
- * 说明：
- * - 行高必须固定（`itemHeight`），不做动态测量，保持简单可靠。
- * - 滚动事件通过 `requestAnimationFrame` 节流，避免高频重排。
- * - `items` 变化时自动将滚动位置重置到顶部。
+ * VirtualList — 固定行高长列表虚拟滚动（窗口化）组件：仅渲染可视区及其上下 buffer 内的行，用上下
+ * padding 撑起总高，上万条数据下 DOM 节点数量恒定。行高必须固定（`itemHeight`），不做动态测量；
+ * 滚动事件走 `requestAnimationFrame` 节流；`items` 变化时自动把滚动位置重置到顶部。
  *
  * @prop {Array}  items      必填。列表数据源。
  * @prop {Number} itemHeight 必填。单行固定高度（px）。
@@ -64,21 +58,16 @@ const scrollTop = ref(0)
 /** rAF 节流标记，避免同一帧内重复计算。 */
 let ticking = false
 
-/**
- * 可视区域内可完整显示的行数（向上取整，含不足一行的高度）。
- * @returns {number}
- */
+/** @returns {number} 可视区域内可完整显示的行数（向上取整，含不足一行的高度） */
 const visibleCount = computed(() => {
   const safeItemHeight = props.itemHeight > 0 ? props.itemHeight : 1
   return Math.ceil(props.height / safeItemHeight)
 })
 
 /**
- * 视口首行的理论索引。
- *
- * 已按「数据总长 - 可视行数」做上界收敛：浏览器一般会把 `scrollTop` 限制在
- * `scrollHeight - clientHeight` 之内，但数据变少或外部程序化写入 `scrollTop`
- * 时可能出现越界值；不收敛会让窗口落到数据之外，表现为整屏空白。
+ * 视口首行的理论索引，已按「数据总长 - 可视行数」做上界收敛：`scrollTop` 通常被浏览器限制在
+ * `scrollHeight - clientHeight` 内，但数据变少或外部程序化写入时可能越界 —— 不收敛会让窗口落到
+ * 数据之外，表现为整屏空白。
  *
  * @returns {number}
  */
@@ -89,28 +78,19 @@ const firstVisible = computed(() => {
   return Math.min(raw, maxFirst)
 })
 
-/**
- * 起始渲染索引（含上下 buffer，且不小于 0）。
- * @returns {number}
- */
+/** @returns {number} 起始渲染索引（含上下 buffer，且不小于 0） */
 const startIndex = computed(() =>
   props.itemHeight <= 0 ? 0 : Math.max(0, firstVisible.value - props.buffer)
 )
 
-/**
- * 结束渲染索引（不含，且不超过数据长度）。
- * @returns {number}
- */
+/** @returns {number} 结束渲染索引（不含，且不超过数据长度） */
 const endIndex = computed(() =>
   props.itemHeight <= 0
     ? props.items.length
     : Math.min(props.items.length, firstVisible.value + visibleCount.value + props.buffer)
 )
 
-/**
- * 当前需要渲染的行集合，携带原始索引以便插槽使用。
- * @returns {Array<{ item: any, index: number }>}
- */
+/** @returns {Array<{ item: any, index: number }>} 当前需要渲染的行集合，携带原始索引以便插槽使用 */
 const visibleRows = computed(() => {
   const start = startIndex.value
   const end = endIndex.value
@@ -131,10 +111,7 @@ const padBottom = computed(() => {
   return remain > 0 ? remain * props.itemHeight : 0
 })
 
-/**
- * 滚动处理：使用 requestAnimationFrame 节流，每帧至多更新一次渲染依据。
- * @returns {void}
- */
+/** @returns {void} 滚动处理：requestAnimationFrame 节流，每帧至多更新一次渲染依据 */
 function onScroll() {
   if (ticking) return
   ticking = true
@@ -147,10 +124,7 @@ function onScroll() {
   })
 }
 
-/**
- * 将滚动位置重置到顶部（同步 DOM 与内部状态）。
- * @returns {void}
- */
+/** @returns {void} 将滚动位置重置到顶部（同步 DOM 与内部状态） */
 function resetScroll() {
   scrollTop.value = 0
   const el = containerRef.value

@@ -62,8 +62,7 @@ logger = logging.getLogger("teachhub.homework")
 
 
 # ---------------- 内部辅助 ----------------
-# 优秀作品评论长度上限已随优秀作品域迁至 services/excellent_service.py
-# （_WORK_COMMENT_MAX_CHARS，2026-12-05 深模块候选 2）。
+# 优秀作品评论长度上限已随优秀作品域迁至 `excellent_service._WORK_COMMENT_MAX_CHARS`。
 
 
 def _check_student_access(assignment: Assignment, user: User):
@@ -71,9 +70,8 @@ def _check_student_access(assignment: Assignment, user: User):
         raise HTTPException(status_code=403, detail="无权访问该任务")
 
 
-# check_teacher_assignment_access 已下沉至中立模块 app.services.assignment_access
-# （见该模块 docstring：peer_review/group/ai_companion_teacher 顶层导入零循环风险）。
-# 此处顶层导入即同名转发，既有调用点与测试不受影响 —— 唯一真源在 assignment_access。
+# check_teacher_assignment_access 现收敛为 `app.services.assignment_access` 的同名转发（该中立
+# 模块顶层导入零循环风险）—— 唯一真源在那里，别再回本模块重建，既有调用点与测试不受影响。
 
 
 def _ensure_submission_operable(db: Session, submission: Submission):
@@ -90,12 +88,11 @@ def _attachments_out(a: Assignment) -> list:
 
 
 # ---------------- 附件路径的归属校验（SEC-03） ----------------
-# 背景：`submissions.filepath` / `attachments[].filepath` 都是**请求体直传**。
-# `ensure_upload_path` 只保证「路径不逃出上传目录」，**不管这个文件是谁的**；而这些
-# 路径落库后就是 `_remove_upload_files` 的删除目标 ⇒ 学生 B 把提交的 filepath 填成学生 A
-# 的文件，再交一次新文件，就能让 A 的文件从磁盘消失（永久 404、不可恢复）。
-# 学生能合法拿到他人文件名：`GET /api/homework/excellent`（本班优秀作品）与
-# `GET /api/homework/assignments/{id}`（教师任务附件）都会下发 `to_dict()` 的整表列。
+# `submissions.filepath` / `attachments[].filepath` 都是**请求体直传**：`ensure_upload_path`
+# 只保证「路径不逃出上传目录」，**不管这个文件是谁的**；而这些路径落库后就是
+# `_remove_upload_files` 的删除目标 ⇒ 学生 B 把 filepath 填成学生 A 的文件、再交一次新文件，
+# 就能让 A 的文件从磁盘消失（永久 404）。学生能合法拿到他人文件名：`GET /api/homework/excellent`
+# 与 `GET /api/homework/assignments/{id}` 都会下发 `to_dict()` 的整表列。
 # 见 `docs/REVIEW-2026-11-17-OPT.md` SEC-03。
 
 
@@ -346,9 +343,8 @@ def _discard_ai_grading(db: Session, submission_id: int) -> int:
     调用方契约：必须在同一事务内修改提交内容后立即调用，随后 `db.commit()`。
     返回删除的结果行数（0 表示本就没有旧结果）。
     """
-    # 注意：ORM 的批量 delete/update **不受**租户过滤（`tenant.py` 只对 SELECT 注入），
-    # 因此这里是全局按 submission_id 删除 —— 这正是我们要的（含归属异常的历史行）。
-    # `synchronize_session=False`：本路径不加载 AiGradingResult 实体，无需回写 session。
+    # 注意：ORM 的批量 delete/update **不受**租户过滤（`tenant.py` 只对 SELECT 注入），故这里全局
+    # 按 submission_id 删除 —— 这正是我们要的（含归属异常的历史行）；本路径不加载实体，无需回写 session。
     return (
         db.query(AiGradingResult)
         .filter(AiGradingResult.submission_id == submission_id)
@@ -371,14 +367,13 @@ def ai_grade_submission(db: Session, submission_id: int, user: User) -> dict:
     a = db.get(Assignment, s.assignment_id)
     check_teacher_assignment_access(db, user, a)
 
-    # 幂等守卫：该提交已有 `pending` 结果行 ⇒ 正在批改中，本次为教师双击 / 多标签页
-    # 造成的重复投递，直接空操作返回（不重复外呼、不重复预扣配额）。返回 200 而非 400
-    # —— 这不是错误，是「已经在做了」。`success` 一律放行：允许按设计对已有结果重跑覆盖，
-    # 前端对重批做二次确认（此处绝不做静默跳过，否则会剥夺教师重批能力）。
-    # 🔴 读取走 get_result_by_submission（跳过租户过滤）：结果行 school_id 可能为 NULL
-    # 或属他校（历史脏数据），带过滤读不到 ⇒ 守卫失效 → 继续 request_grading → 被
-    # _apply_prewrite 跳过（claimed=[]）→ 抛 400「无法发起批改」，而正确文案应是
-    # 「该提交正在批改中，请稍候」。
+    # 幂等守卫：该提交已有 `pending` 结果行 ⇒ 正在批改中，本次为教师双击 / 多标签页造成的重复
+    # 投递，直接空操作返回（不重复外呼、不重复预扣配额）。返回 200 而非 400 —— 这不是错误，是
+    # 「已经在做了」。`success` 一律放行：允许对已有结果重跑覆盖，前端对重批做二次确认
+    # （此处绝不做静默跳过，否则会剥夺教师重批能力）。
+    # 🔴 读取走 get_result_by_submission（跳过租户过滤）：结果行 school_id 可能为 NULL 或属
+    # 他校（历史脏数据），带过滤读不到 ⇒ 守卫失效 → 继续 request_grading → 被 _apply_prewrite
+    # 跳过（claimed=[]）→ 抛 400，而正确文案应是「该提交正在批改中，请稍候」。
     row = ai_grading.get_result_by_submission(db, submission_id)
     if row is not None and row.status == STATUS_PENDING:
         return {
@@ -606,16 +601,13 @@ def get_assignment(db: Session, assignment_id: int, user: User) -> dict:
     d["creator_name"] = creator.name if creator else None
     d["attachments"] = _attachments_out(a)
     # AI 学伴开关：搭车该端点返回（设计 §2.6.1 Q7，零新增端点、零额外往返 ——
-    # HomeworkDetail.vue 本来就调它）。学生端据此控制学伴按钮显隐。
+    # HomeworkDetail.vue 本来就调它），学生端据此控制学伴按钮显隐。
     # 🔴 下发值为「平台 AND 学校」合并值（docs/DESIGN-AI校级能力.md §3 D6）：
-    # `is_school_ai_companion_enabled` 缺省开（无 school 级行 / `a.school_id` 为 None
-    # 时恒 True），故无校级配置时合并值 ≡ 平台闸原值（行为不变）。只合平台值会导致
-    # 「学生看得到按钮却提问 403」。
-    # 🔴 `is_ai_companion_enabled` 内部必须走带 `skip_tenant_filter` 的 `get_global_setting`
-    # （platform_settings 已实现）：学生请求带租户上下文，不加处理查全局配置
-    # （`school_id IS NULL`）会**静默**落回 False 且不报错，表现为「超管开了但学生按钮
-    # 死活不出现」。本字段对教师无害（同端点教师也可见，只是一个平台级布尔，不含任何
-    # 学生数据/凭证），故无需按角色区分。
+    # `is_school_ai_companion_enabled` 缺省开（无 school 级行 / `a.school_id` 为 None 时恒
+    # True），故无校级配置时合并值 ≡ 平台闸原值；只合平台值会导致「学生看得到按钮却提问 403」。
+    # 🔴 `is_ai_companion_enabled` 内部必须走带 `skip_tenant_filter` 的 `get_global_setting`：
+    # 学生请求带租户上下文，不加处理查全局配置（`school_id IS NULL`）会**静默**落回 False 且不
+    # 报错，表现为「超管开了但学生按钮死活不出现」。本字段对教师无害，无需按角色区分。
     from app.platform_settings import is_ai_companion_enabled
     from app.school_settings import is_school_ai_companion_enabled
 
@@ -663,9 +655,8 @@ def create_assignment(
     db.commit()
     _remove_unreferenced_upload_files(db, pending)
     db.refresh(a)
-    # 作业自动分组（docs/ARCH-2026-11-29-GROUPS.md §4）：仓库无草稿态，create 即发布，
-    # 故在成功 commit 之后自动触发。auto_group 自含 commit；🔴 失败（含算法/写库异常）
-    # 必须不影响作业创建 —— 异常兜底吞掉只记 warning，作业照常返回。
+    # 作业自动分组（docs/ARCH-2026-11-29-GROUPS.md §4）：仓库无草稿态，create 即发布，故在成功
+    # commit 之后自动触发。auto_group 自含 commit；🔴 失败必须不影响作业创建 —— 吞异常只记 warning。
     try:
         group_service.auto_group(db, a, user, preserve_names=preserve_group_names)
     except Exception:
@@ -678,10 +669,9 @@ def create_assignment(
 def update_assignment(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
     a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     ensure_creator_or_admin(user, a.created_by, detail="只能编辑自己创建的任务")
-    # 待删文件先暂存，`db.commit()` 成功之后才动磁盘（RBT-71）：
-    # 本函数在附件同步之后还有 3 个 400/403 分支（目标班级不存在 / 已毕业 / 非自己带的班），
-    # 而前端编辑弹窗是「整行原样提交」（附带 attachments）。先前先删文件再校验 ⇒
-    # 教师同时把班级填成一个非法 id，就会服务端删掉旧附件、再收到 400。
+    # 待删文件先暂存，`db.commit()` 成功之后才动磁盘（RBT-71）：本函数在附件同步之后还有 3 个
+    # 400/403 分支（目标班级不存在 / 已毕业 / 非自己带的班），而前端编辑弹窗是「整行原样提交」
+    # （附带 attachments）—— 先删文件再校验，教师把班级填成非法 id 就会删掉旧附件后再收 400。
     pending: list[str] = []
     for field in ("title", "description", "content", "deadline", "short_name"):
         if field in payload and payload[field] is not None:
@@ -698,12 +688,11 @@ def update_assignment(db: Session, assignment_id: int, payload: dict, user: User
         # 教师只能将作业转移到自己负责的班级
         ensure_class_owner_or_admin(db, user, new_cid, detail="只能将任务转移到自己负责的班级")
         a.class_id = new_cid
-        # 🔴 跨校转班必须**同步租户归属**（RBT-58）：`with_loader_criteria` 按 `school_id`
-        # 过滤，只改 `class_id` 会把作业留在原校的租户分区里 —— 目标校教师看不到（被过滤），
-        # 原校教师也看不到（已不在自己任何班），学生端按班查同样为空。接口却返回 200，
-        # 制造出一份「谁都看不见、只能进数据库改」的幽灵作业。
-        # 取法与 `create_assignment` 一致：归属永远跟着班级走。跨校转移只有平台超管能到达
-        # 这里（学校管理员的 `db.get(Classroom, 外校id)` 会被租户过滤成 None ⇒ 上面 400）。
+        # 🔴 跨校转班必须**同步租户归属**（RBT-58）：`with_loader_criteria` 按 `school_id` 过滤，
+        # 只改 `class_id` 会把作业留在原校的租户分区里 —— 目标校教师看不到（被过滤），原校教师
+        # 也看不到（已不在自己任何班），接口却返回 200，制造出一份「谁都看不见」的幽灵作业。
+        # 取法与 `create_assignment` 一致：归属永远跟着班级走。跨校转移只有平台超管能到达这里
+        # （学校管理员的 `db.get(Classroom, 外校id)` 会被租户过滤成 None ⇒ 上面 400）。
         a.school_id = cls_row.school_id
     audit(db, user, "update_assignment", target=f"作业#{assignment_id}", class_id=a.class_id)
     db.commit()
@@ -755,10 +744,9 @@ def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) 
     # 教师只能复制到自己负责的班级（班主任∪科任，与 create_assignment 同判据）
     ensure_class_owner_or_admin(db, user, target_cid, detail="只能将任务复制到自己负责的班级")
 
-    # 🔴 目标班已有同标题+同正文的任务 ⇒ 409（RDB-71：唯一性/状态冲突）。
-    # 同一份任务学生不必做两遍——前端下拉已把这类班过滤掉，这里兜并发与绕过前端的口子。
-    # 判据 = class_id + title + content 三元组（租户注入限定本校）；不限创建者：
-    # 同校同班的同题同文任务无论谁发的，都算「该班已有这个任务」。
+    # 🔴 目标班已有同标题+同正文的任务 ⇒ 409（RDB-71：唯一性/状态冲突）。同一份任务学生不必做
+    # 两遍 —— 前端下拉已把这类班过滤掉，这里兜并发与绕过前端的口子。判据 = class_id + title +
+    # content 三元组（租户注入限定本校）；不限创建者：同校同班的同题同文任务都算「已有」。
     dup = (
         db.query(Assignment.id)
         .filter(
@@ -782,9 +770,9 @@ def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) 
         .all()
     ]
 
-    # 🔴 截止时间不再无条件继承（2026-12-04）：payload 显式带 ``deadline`` 键时以调用方
-    # 为准（前端复制弹窗可改可清空——源任务截止时间已过期时默认置空，避免新班一发布
-    # 即过期）；未带该键时维持旧行为（继承源任务），兼容既有调用方与测试。
+    # 🔴 截止时间不再无条件继承（2026-12-04）：payload 显式带 ``deadline`` 键时以调用方为准
+    # （前端复制弹窗可改可清空 —— 源任务已过期时默认置空，避免新班一发布即过期）；未带该键时
+    # 维持旧行为（继承源任务），兼容既有调用方与测试。
     if "deadline" in payload:
         raw_deadline = payload.get("deadline")
         if raw_deadline is not None:
@@ -992,9 +980,8 @@ def unsubmitted_students(db: Session, assignment_id: int, user: User) -> dict:
     }
 
 
-# _teacher_score_map / _ai_score_map / display_score_rows 均下沉至
-# app.services.assignment_access（中立模块，见其 docstring）；本模块经顶层导入
-# display_score_rows 消费统一合成入口，分数段管线只保留归段计数层。
+# _teacher_score_map / _ai_score_map / display_score_rows 均已下沉至 `app.services.assignment_access`
+# （中立模块）；本模块经顶层导入 display_score_rows 消费统一合成入口，分数段管线只留归段计数层。
 
 
 def _classify_scored_students(
@@ -1186,10 +1173,9 @@ def get_submission(db: Session, submission_id: int, user: User) -> dict:
         cd["teacher_name"] = t.name if t else None
         comment_items.append(cd)
     d["comments"] = comment_items
-    # AI 批改结果与教师评语并列展示、互不覆盖；学生侧仅本人可见
-    # （本函数上方已校验：学生只能访问自己的提交）
-    # 🔴 读取走 get_result_by_submission（跳过租户过滤）：带过滤只会把归属异常的
-    # 历史行藏起来（教师看到「未批改」），与列表口径分裂。
+    # AI 批改结果与教师评语并列展示、互不覆盖；学生侧仅本人可见（本函数上方已校验）。
+    # 🔴 读取走 get_result_by_submission（跳过租户过滤）：带过滤只会把归属异常的历史行藏起来
+    # （教师看到「未批改」），与列表口径分裂。
     ai_result = ai_grading.get_result_by_submission(db, submission_id)
     d["ai_grading"] = _ai_grading_out(ai_result, for_student=(user.role == "student"))
     # 互评均分（搭车字段）：教师/管理员恒可看；学生端**仅解锁后**返回，未解锁为 None
@@ -1220,10 +1206,9 @@ def add_submission_comment(db: Session, submission_id: int, payload: dict, user:
         raise HTTPException(status_code=400, detail="点评内容不能为空")
     score = payload.get("score")
     if score is not None:
-        # 类型防线：路由层已由 `SubmissionCommentIn.score: int | None` 收成 422，
-        # 这里再挡一次是因为本函数可被内部直接调用 —— 历史上 `int("abc")` 抛 ValueError
-        # 未捕获 ⇒ 500（见 docs/REVIEW-2026-09-25-code-audit.md P2-C）。
-        # 注意 `bool` 是 `int` 的子类，必须显式排除，否则 True 会被当成 1 分写库。
+        # 类型防线：路由层已由 `SubmissionCommentIn.score: int | None` 收成 422，这里再挡一次是
+        # 因为本函数可被内部直接调用 —— 历史上 `int("abc")` 抛 ValueError 未捕获 ⇒ 500
+        # （docs/REVIEW-2026-09-25-code-audit.md P2-C）。注意 `bool` 是 `int` 的子类，必须显式排除。
         if isinstance(score, bool):
             raise HTTPException(status_code=400, detail="评分需为 0-100 的整数")
         try:
@@ -1331,16 +1316,14 @@ def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
     if existing:
         existing.content = content
         new_filepath = filepath or existing.filepath
-        # 替换附件：旧文件**先记下**，commit 成功后再删（RBT-71）。
-        # 提交失败（含下面的 IntegrityError 兜底）时旧文件仍然可用，不会出现
-        # 「库里指向的文件已被删掉」。
+        # 替换附件：旧文件**先记下**，commit 成功后再删（RBT-71）—— 提交失败（含 IntegrityError
+        # 兜底）时旧文件仍然可用，不会出现「库里指向的文件已被删掉」。
         replaced = existing.filepath if new_filepath != existing.filepath else None
         existing.filepath = new_filepath
         existing.filename = filename or existing.filename
-        # AI 批改是教师手动触发的（§F3），提交接口不再外呼；但学生重交后旧结果已
-        # 不再对应当前内容 —— 留着会让师生看到「已批改」，实际批的是旧版本。
-        # 重交涟漪（作废 AI → 互评失效）收敛至 _apply_resubmission_ripples，
-        # 与本次重交**同一事务**（RBT-74），见该函数 docstring。
+        # AI 批改是教师手动触发的（§F3），提交接口不再外呼；但学生重交后旧结果已不再对应当前
+        # 内容 —— 留着会让师生看到「已批改」，实际批的是旧版本。重交涟漪（作废 AI → 互评失效）
+        # 收敛至 `_apply_resubmission_ripples`，与本次重交**同一事务**（RBT-74）。
         _apply_resubmission_ripples(db, existing.id)
         db.commit()
         _remove_unreferenced_upload_files(db, [replaced])
@@ -1355,17 +1338,14 @@ def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
         filepath=filepath,
     )
     db.add(s)
-    # D5 补入（docs/ARCH-2026-11-29-GROUPS.md）：首次提交且该作业已启用分组但本人
-    # 尚无组（发布后转入学生）⇒ 入当前人数最少组。🔴 不自行 commit —— 与下方同一个
-    # commit 同事务，提交与入组同生共死（与 invalidate_reviews_of_submission 同契约）。
+    # D5 补入（docs/ARCH-2026-11-29-GROUPS.md）：首次提交且该作业已启用分组但本人尚无组（发布后
+    # 转入学生）⇒ 入当前人数最少组。🔴 不自行 commit —— 与下方同一个 commit 同事务，提交与入组同生共死。
     group_service.join_smallest_group(db, a, stu)
     try:
         db.commit()
     except IntegrityError:
-        # 并发兜底：上面的「先查后改」在**首次**提交并发时可能双双查不到、各插一行。
-        # 数据库唯一索引 `uq_submission_assignment_student` 会拦下第二次插入；
-        # 此时说明另一个请求已经建好该提交，因此退化为「更新」而不是把 409 抛给用户
-        # （双击提交按钮不应报错）。
+        # 并发兜底：上面的「先查后改」在**首次**提交并发时可能双双查不到、各插一行。数据库唯一
+        # 索引 `uq_submission_assignment_student` 会拦下第二次插入 ⇒ 退化为「更新」，不把 409 抛给用户。
         db.rollback()
         existing = (
             db.query(Submission)
@@ -1431,14 +1411,11 @@ def my_submissions(db: Session, user: User) -> dict:
 
 
 # ---------------- 优秀作品 ----------------
-# 写路径原语（find_of_submission / create_excellent）与列表/评论已迁至
-# services/excellent_service.py（2026-12-05 深模块候选 2）：ExcellentWork 的
-# 两个写入方（教师评选与 AI 自动入库）共用同一组「全局唯一键预检 skip +
-# school_id 显式取提交归属」领域规则，真源收敛后 ai_grading._publish_excellent
-# 与本模块的 mark_excellent 经同一原语写入。mark/unmark/get_excellent 留在
-# 本模块的原因：需要 _ensure_submission_operable / _ai_grading_out 等
-# homework_service 内部辅助；list_excellent / add_comment 经同名转发兼容
-# 既有调用点（routers/homework.py 不变）。
+# 写路径原语（find_of_submission / create_excellent）与列表/评论的真源在
+# `services/excellent_service.py`：ExcellentWork 的两个写入方（教师评选与 AI 自动入库）共用同一组
+# 「全局唯一键预检 skip + school_id 取提交归属」领域规则，经同一原语写入。
+# mark/unmark/get_excellent 留在本模块，因为需要 `_ensure_submission_operable` 等内部辅助；
+# list_excellent / add_comment 经同名转发兼容既有调用点（routers/homework.py 不变）。
 def mark_excellent(db: Session, submission_id: int, payload: dict, user: User) -> dict:
     s = get_or_404(db, Submission, submission_id, detail="提交不存在")
     # 教师只能评自己班级的提交为优秀

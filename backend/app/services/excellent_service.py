@@ -1,7 +1,7 @@
-"""优秀作品业务服务层（2026-12-05 深模块候选 2，自 homework_service / ai_grading 收敛）。
+"""优秀作品业务服务层：ExcellentWork 写路径的唯一真源（自 homework_service / ai_grading 收敛）。
 
 ExcellentWork 有两个写入方：教师评选（``homework_service.mark_excellent``）与
-AI 自动入库（``ai_grading._publish_excellent``）。三条领域规则此前在两处各写
+AI 自动入库（``ai_grading._publish_excellent``）。三条领域规则以前在两处各写
 一份、注释措辞高度相似 —— 演进漏一处＝教师评选与 AI 入库行为分叉（同型问题
 曾以「展示分数合成两套」实锤过）。现收敛为本模块唯一真源：
 

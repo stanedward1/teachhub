@@ -274,12 +274,13 @@ class Settings(BaseSettings):
     def _normalize_env(cls, value):
         """``ENV`` 规范化：去空白 + 转小写。
 
-        🔴 必须在这里收口，而不是在每个消费点各写一次。此前 ``config.py`` 用
-        ``self.ENV == "production"`` 精确比较（大小写敏感），而 ``run.py:8`` 用的是
-        ``.strip().lower()`` —— 两处口径不一致 ⇒ ``ENV=Production`` 会**静默跳过**
-        生产密钥校验、同时 ``main.py`` 仍把 ``/docs`` 当生产关掉，行为自相矛盾。
+        🔴 必须在这里收口，而不是在每个消费点各写一次：口径一旦分叉
+        （``self.ENV == "production"`` 大小写敏感 vs ``run.py`` 里 ``_env`` 的
+        ``.strip().lower()``），``ENV=Production`` 就会**静默跳过**生产密钥校验，
+        而 ``main.py`` 仍把 ``/docs`` 当生产关掉，行为自相矛盾。
         规范化后 ``settings.ENV`` 只可能是 ``development`` / ``production`` 这类全小写值，
-        ``main.py:110``（``/docs`` 开关）与 ``main.py:321`` 一并受益。
+        ``main.py::_docs_kwargs``（``/docs`` 开关）与 ``main.py::root``（``/`` 返回体里的
+        ``docs`` 链接）一并受益。
         """
         if isinstance(value, str):
             return value.strip().lower()

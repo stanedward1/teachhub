@@ -2,7 +2,7 @@
 //
 // 🔴 分页列表用「服务端排序」（RBT-122）：把 `order` 放进查询参数、并在
 // `watch(order, reload)` 里重取第 1 页，表格直接消费后端返回的顺序
-// （见 Students.vue / Scores.vue 等 10 个页面的写法）。
+// （见 Students.vue / Scores.vue 等 11 个页面的写法）。
 // 只有**非分页**页面（Exams / Resources / Plans，一次性返回全量）才继续用本文件的
 // `useSorted()` 做本地排序 —— 那种场景下「本地排序 === 全局排序」。
 //

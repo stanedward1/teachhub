@@ -458,9 +458,8 @@ def assign_peer_reviews(db: Session, assignment_id: int, payload: dict, user) ->
         )
 
     # 分配轮次判定（约定 2）：以「该 assignment 下存在 peer_reviews 行」为准。
-    # 🔴 预检必须 skip_tenant_filter（与 _find_excellent_of_submission 同口径）：
-    # 唯一约束是全局的，NULL/他校归属的历史行租户过滤看不见，预检放行后 INSERT
-    # 照样撞键，用户会拿到无法自救的 409「数据冲突」。
+    # 🔴 预检必须 skip_tenant_filter（与 _find_excellent_of_submission 同口径）：唯一约束是全局
+    # 的，NULL/他校归属的历史行租户过滤看不见，预检放行后 INSERT 照样撞键 ⇒ 用户拿到无法自救的 409。
     existing_rows = (
         db.query(PeerReview)
         .execution_options(skip_tenant_filter=True)
@@ -819,8 +818,8 @@ def delete_peer_review(db: Session, peer_review_id: int, user) -> dict:
     if row.status != STATUS_INVALIDATED:
         row.status = STATUS_INVALIDATED
         # 补分与删除**同一事务**（不额外 commit，铁律 6）。
-        # 🔴 禁复活配对 = 被删的 (reviewer, submission)（QA 验收 b）：不得把同一位
-        # 评审者复活回该作品，作品侧缺口由 _rebalance 换人补足。
+        # 🔴 禁复活配对 = 被删的 (reviewer, submission)（QA 验收 b）：不得把同一位评审者复活回该
+        # 作品，作品侧缺口由 _rebalance 换人补足。
         _rebalance(
             db,
             a,
@@ -878,10 +877,9 @@ def invalidate_reviews_of_submission(db: Session, submission_id: int) -> int:
         revived += 1
     sub = db.get(Submission, submission_id)
     if sub and (rows or already_invalid):
-        # 🔴 该提交完全没有互评历史时**绝不进入 rebalance**：rebalance 以「有效任务
-        # 数 < N_eff」判定缺口，0 行的提交会让全体参与者都被判缺 → 给一个从未开启
-        # 互评的普通作业凭空造出一整轮分配（QA 回归实测踩坑）。撤回重交的提交必然
-        # 早于分配轮存在，无互评历史 ⇒ 该作业本就未开启互评。
+        # 🔴 该提交完全没有互评历史时**绝不进入 rebalance**：rebalance 以「有效任务数 < N_eff」
+        # 判定缺口，0 行的提交会让全体参与者都被判缺 → 给一个从未开启互评的普通作业凭空造出一整轮
+        # 分配（QA 回归实测踩坑）。撤回重交的提交必然早于分配轮存在，无互评历史 ⇒ 该作业本就未开启互评。
         a = db.get(Assignment, sub.assignment_id)
         if a:
             _rebalance(db, a, banned_pairs=banned)

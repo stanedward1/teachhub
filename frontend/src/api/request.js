@@ -20,12 +20,9 @@ function normalizeDetail(detail, fallback = '操作失败') {
   return fallback
 }
 
-// 根据当前路由判断是否移动端，选择对应的 toast 组件。
-//
-// 请求配置可带 `_silent: true` 抑制提示，用于「最近导入记录」这类**只读附加信息**的
-// 静默降级：拉取失败时不该在用户刚打开导入弹窗时弹一句「操作失败」，让人误以为导入出错。
-// 注意：会话过期（401 且刷新失败）的提示**刻意不受该开关影响** —— 它伴随跳转登录页，
-// 静默掉会让用户莫名其妙被踢出。
+// 按当前路由判断是否移动端，选择对应 toast；请求配置可带 `_silent: true` 抑制提示（用于「最近导入记录」
+// 这类**只读附加信息**的静默降级：拉取失败不该在用户刚打开导入弹窗时弹「操作失败」）。
+// 会话过期（401 且刷新失败）的提示**刻意不受该开关影响** —— 它伴随跳转登录页，静默掉会让用户被莫名踢出。
 function notifyError(message, config) {
   if (config?._silent) return
   const path = router.currentRoute.value?.path || ''
@@ -33,9 +30,8 @@ function notifyError(message, config) {
     ElMessage.error(message)
     return
   }
-  // 移动端用移动端布局注册进来的 Vant Toast（样式与页面一致）；
-  // 尚未注册时（组件还没挂载）回退 ElMessage，保证错误提示不丢。
-  // 这里刻意**不** import 任何 Vant 模块：request 是 PC 端也会加载的共享模块。
+  // 移动端用布局注册进来的 Vant Toast（样式一致），尚未注册时回退 ElMessage 保证提示不丢；
+  // 这里刻意**不** import 任何 Vant 模块 —— request 是 PC 端也会加载的共享模块。
   const toast = getMobileToast()
   if (toast) toast(message)
   else ElMessage.error(message)
@@ -57,8 +53,7 @@ const request = axios.create({
   timeout: 30000,
 })
 
-// 静默刷新专用的「裸」实例：不挂任何拦截器，
-// 避免刷新请求自身返回 401 时再次触发「401 → 刷新」的递归。
+// 静默刷新专用的「裸」实例：不挂任何拦截器，避免刷新请求自身返回 401 时再次触发「401 → 刷新」的递归。
 const refreshClient = axios.create({
   baseURL: '',
   timeout: 30000,
@@ -72,15 +67,13 @@ const pending = new Map()
 let multipartSeq = 0
 
 function genKey(config) {
-  // 🔴 幂等：同一 config 的键只算一次并缓存。FormData 分支含自增序号（非幂等），
-  // 而本函数一次请求会被调用 **3 次**（请求拦截器的 removePending + pending.set，
-  // 响应拦截器的 removePending）——若不缓存，存入的键永远匹配不到清理时的键，
-  // `pending` 条目会逐次泄漏（直到路由切换的 abortAllPending 才回收）。
+  // 🔴 幂等：同一 config 的键只算一次并缓存。FormData 分支含自增序号（非幂等），而本函数一次请求会被
+  // 调用 **3 次**（请求拦截器的 removePending + pending.set，响应拦截器的 removePending）——若不缓存，
+  // 存入的键永远匹配不到清理时的键，`pending` 条目会逐次泄漏（直到路由切换的 abortAllPending 才回收）。
   if (config._pendingKey) return config._pendingKey
   const { method, url, params, data } = config
-  // FormData（文件上传）不可序列化：JSON.stringify(FormData) 恒为 "{}"，
-  // 会让「同一 URL 的并发 multipart 请求」产生相同 key 而互相 abort
-  // （多附件上传时只剩最后一个）。故对 multipart 用唯一键，不做并发去重；
+  // FormData（文件上传）不可序列化：JSON.stringify(FormData) 恒为 "{}"，会让「同一 URL 的并发 multipart
+  // 请求」产生相同 key 而互相 abort（多附件上传时只剩最后一个）。故 multipart 用唯一键、不做并发去重，
   // 防重复提交由业务自身的 loading/禁用态负责。
   const key =
     typeof FormData !== 'undefined' && data instanceof FormData
@@ -90,8 +83,7 @@ function genKey(config) {
   return key
 }
 
-// 下载类请求（responseType: 'blob'）不随路由切换取消：
-// 导出/模板下载通常需要较长时间，用户在等待期间切换菜单不应中断文件生成。
+// 下载类请求（responseType: 'blob'）不随路由切换取消：导出/模板下载耗时较长，等待期间切菜单不应中断生成。
 function isDownloadRequest(config) {
   return config?.responseType === 'blob'
 }
@@ -103,8 +95,8 @@ function removePending(config) {
   const key = genKey(config)
   const item = pending.get(key)
   if (!item) return
-  // 仅当调用方仍是该占位的主人时才回收：否则「被顶替的前一个请求」在取消回调里
-  // 会误伤已顶替注册的后一个请求（同 key 双击 ⇒ 两次请求一起被取消）。
+  // 仅当调用方仍是该占位的主人时才回收：否则被顶替的前一个请求在取消回调里会误伤后一个请求
+  // （同 key 双击 ⇒ 两次请求一起被取消）。
   if (config._pendingId != null && item.id !== config._pendingId) return
   item.controller.abort()
   pending.delete(key)
@@ -129,16 +121,14 @@ request.interceptors.request.use((config) => {
 })
 
 // ===== 路由级取消：切换路由时撤销上一路由遗留的在途请求 =====
-// 背景：翻页或切换菜单后，上一页面的慢请求仍会 resolve 并把数据写进已切换的视图，
-// 造成脏数据竞态与内存泄漏。此处在导航开始时（beforeEach）统一撤销——
-// 此时新页面尚未发起请求，不会误伤当前路由。
+// 背景：翻页或切换菜单后，上一页面的慢请求仍会 resolve 并把数据写进已切换的视图，造成脏数据竞态与
+// 内存泄漏。此处在导航开始时（beforeEach）统一撤销 —— 此时新页面尚未发起请求，不会误伤当前路由。
 //
-// 注意：在这里注册守卫而不是让 router/index.js 反向 import 本模块，
-// 是为了避免 request ↔ router 循环依赖（本模块已 import router 用于错误提示与登录跳转）。
+// 注意：在这里注册守卫而不是让 router/index.js 反向 import 本模块，是为了避免 request ↔ router 循环依赖
+// （本模块已 import router 用于错误提示与登录跳转）。
 
 /**
- * 撤销所有在途请求（下载类请求除外）。
- * 被取消的请求不会弹出错误提示——响应拦截器已对 axios.isCancel 静默处理。
+ * 撤销所有在途请求（下载类除外）。被取消的请求不会弹错误提示 —— 响应拦截器已对 axios.isCancel 静默处理。
  *
  * @returns {number} 实际被取消的请求数
  */
@@ -163,15 +153,13 @@ router.beforeEach(() => {
 // 避免并发多次刷新把服务端的 refresh token 轮换打乱。
 let refreshPromise = null
 
-// 「会话过期」的后果（清空登录态 + 弹提示 + 跳登录页）只执行一次。
-// 背景：刷新失败时，N 个并发 401 会共享同一个 refreshPromise，并在同一批微任务里各自进入
-// 失败分支；refreshPromise 只去重了「刷新」这一动作，未去重其后果，于是会弹 N 次提示、
-// 跳 N 次登录页（§3.6）。此处用一个一次性闸门把后果也收敛为「只做一次」。
+// 「会话过期」的后果（清空登录态 + 弹提示 + 跳登录页）只执行一次。背景：刷新失败时 N 个并发 401 共享
+// 同一个 refreshPromise，并在同一批微任务里各自进入失败分支 —— refreshPromise 只去重了「刷新」这一动作、
+// 未去重其后果，于是会弹 N 次提示、跳 N 次登录页（§3.6）。此处用一次性闸门把后果也收敛为「只做一次」。
 let sessionExpiredNotified = false
 
 /**
- * 会话过期兜底：清空登录态 → 提示 → 跳转对应端登录页。
- * 同一波并发 401 只执行一次（由 sessionExpiredNotified 闸门保证）。
+ * 会话过期兜底：清空登录态 → 提示 → 跳转对应端登录页；同一波并发 401 只执行一次（sessionExpiredNotified 保证）。
  */
 function handleSessionExpired() {
   if (sessionExpiredNotified) return
@@ -182,18 +170,16 @@ function handleSessionExpired() {
 }
 
 /**
- * 复位「会话过期」闸门。
- * 任一请求成功（如重新登录）或刷新成功即代表已回到有效会话，下一次令牌过期仍应正常提示与跳转。
+ * 复位「会话过期」闸门：任一请求成功（如重新登录）或刷新成功即代表已回到有效会话，
+ * 下一次令牌过期仍应正常提示与跳转。
  */
 function resetSessionExpiredFlag() {
   sessionExpiredNotified = false
 }
 
 /**
- * 触发一次静默刷新。
- *
- * 刷新成功 → 更新本地 access/refresh token，resolve 新的 access token；
- * 刷新失败（401 / 网络错误）或本地无 refresh token → reject。
+ * 触发一次静默刷新。成功 → 更新本地 access/refresh token 并 resolve 新的 access token；
+ * 失败（401 / 网络错误）或本地无 refresh token → reject。
  *
  * @returns {Promise<string>} 新的 access token
  */
@@ -223,10 +209,9 @@ function doSilentRefresh() {
 request.interceptors.response.use(
   (response) => {
     removePending(response.config)
-    // 仅当「新会话建立」类请求成功（登录 / 注册）才复位过期闸门：这类响应意味着已用新凭证
-    // 回到有效会话，下一次令牌过期仍应正常提示与跳转。刻意**不**按「任意 2xx」复位，
-    // 以免一波 401 处理途中被无关的成功响应提前解除闸门而重复提示/跳转。
-    // （刷新令牌走 refreshClient 裸实例，不经此处，其复位在上面的 doSilentRefresh 内完成。）
+    // 仅「新会话建立」类请求（登录 / 注册）成功才复位过期闸门：这类响应意味着已用新凭证回到有效会话，
+    // 下一次令牌过期仍应正常提示与跳转。刻意**不**按「任意 2xx」复位 —— 否则一波 401 处理途中会被无关的
+    // 成功响应提前解除闸门而重复提示/跳转。（刷新令牌走 refreshClient 裸实例，不经此处，复位在 doSilentRefresh 内。）
     const url = response.config?.url || ''
     if (url.includes('/api/auth/login') || url.includes('/api/auth/register')) {
       resetSessionExpiredFlag()
@@ -269,8 +254,8 @@ request.interceptors.response.use(
             return request(originalConfig)
           },
           () => {
-            // 仅「刷新失败」才清空并跳登录；重放请求自身的错误按原样向上抛，不在此处理。
-            // 提示与跳转交由 handleSessionExpired 收敛：并发的 401 只弹一次、只跳一次
+            // 仅「刷新失败」才清空并跳登录；重放请求自身的错误按原样向上抛。提示与跳转交 handleSessionExpired
+            // 收敛：并发的 401 只弹一次、只跳一次。
             handleSessionExpired()
             return Promise.reject(error)
           }
@@ -286,8 +271,8 @@ request.interceptors.response.use(
     } else if (status === 423) {
       notifyError(normalizeDetail(detail, '登录尝试过于频繁，请稍后再试'), error.config)
     } else if (status === 429) {
-      // 限流对用户是「等一下就好」而非「做错了」：文案给出等待指引，避免「操作频繁」
-      // 这种容易被误读成「我操作错了」的说法（尤其多人共用校园网出口时更易误触）。
+      // 限流对用户是「等一下就好」而非「做错了」：文案给等待指引，避免「操作频繁」被误读成
+      // 「我操作错了」（多人共用校园网出口时更易误触）。
       notifyError(normalizeDetail(detail, '请求过于频繁，请稍等片刻再试'), error.config)
     } else {
       notifyError(normalizeDetail(detail, '操作失败'), error.config)

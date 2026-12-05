@@ -278,9 +278,8 @@ def seed_all():
                 has_file = random.random() < 0.3
                 sub = Submission(
                     assignment_id=a.id,
-                    # submissions.student_id 指向 students.id（学生档案），而非登录账号 users.id。
-                    # 此处 s 即学生档案对象；此前误写 user.id（账号 id），导致提交挂到错误的
-                    # 学生（甚至不存在的档案）名下。
+                    # submissions.student_id 指向 students.id（学生档案），不是登录账号
+                    # users.id；写 user.id 会把提交挂到错误的学生（甚至不存在的档案）名下。
                     student_id=s.id,
                     content=content,
                     filename=f"{s.name}_作业_{a.short_name}.zip" if has_file else None,
@@ -318,7 +317,7 @@ def seed_all():
                 ))
         db.commit()
 
-        # ===== 成绩（每生 2-4 次考试，含不同考试类型，时间分散在近 90 天）=====
+        # ===== 成绩（每生随机 2~6 门科目、每科 1~2 次，时间分散在近 90 天）=====
         exam_types = ["期中考试", "期末考试", "单元测验", "随堂测验"]
         for s in students:
             subjects = random.sample(SUBJECTS, random.randint(2, len(SUBJECTS)))
@@ -592,7 +591,7 @@ def seed_all():
 
         # ===== 系统设置 =====
         # ⚠️ 本段处在 `set_tenant(school.id)` 上下文内，`before_flush` 会把未赋值
-        # `school_id` 的行**回填成该校**（实测：原先 5 行全部落成 school_id=1）。
+        # `school_id` 的行**回填成该校**（实测：平台级行会静默变成 school_id=1）。
         # 因此「校内设置」与「平台级开关」必须分开写：
         # - 校内设置（school_name / semester / grade / max_upload_size）：显式带
         #   school_id（与 `settings` 表的 (school_id, key) 隔离口径一致，显式赋值也是
@@ -663,8 +662,9 @@ def seed_all():
                     role="student", school_id=school2.id, class_id=c3.id,
                     # 同上：种子数据也走硬外键（RBT-35）
                     student_id=st.id,
-                    # 同上：种子账号刻意不置 `must_change_password`（演示口令要能用，
-                    # 与生产建号口径的差异是有意的，见上方第一处种子的注释）
+                    # 同上：种子账号刻意不置 `must_change_password`（演示口令要能用）；
+                    # 差异是有意的 —— 生产侧见 `services/student_account.py::build_student_user`
+                    # 的口令强度自动推导（SMP-24）
                 ))
                 if i <= 2:
                     db.add(Score(

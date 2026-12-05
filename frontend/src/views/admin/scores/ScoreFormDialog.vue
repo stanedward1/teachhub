@@ -26,7 +26,7 @@
 /**
  * 成绩录入 / 编辑弹窗。
  *
- * 从 Scores.vue 原样搬迁而来（模板 99-110 行 + dialog/editing/saving/form 状态
+ * 从 Scores.vue 拆分而来（录入/编辑弹窗模板 + dialog/editing/saving/form 状态
  * 与 openCreate/openEdit/save 逻辑），仅把 v-model / 方法调用改为 props/emits 链路。
  * 对外行为（接口调用、提示文案、关闭时机、字段透传语义）与原实现等价。
  *

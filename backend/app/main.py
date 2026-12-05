@@ -93,14 +93,11 @@ os.makedirs(settings.UPLOAD_DIR, exist_ok=True)
 # =========================================================================== #
 # 应用生命周期（FA-01）
 #
-# 背景：迁移 / 建日志 / 启动兜底原先在 **import 期**执行，副作用有三层后果：
-# 1. 任何 `import app.main` 的进程（脚本、`pytest --collect-only`、alembic 自身）
-#    都会跑一遍数据库迁移 —— 这就是 `start.sh` 里「只能 workers=1」的根因；
-# 2. import 期没有对应的"结束"钩子，engine 与批改线程池无处释放；
-# 3. 迁移失败时抛在 import 里，报错栈落在 uvicorn 的 loader 里，很难定位。
-#
-# 现在改到 FastAPI 的 lifespan（官方：Lifespan Events）。顺序保持
-# 迁移 → 日志 → 对账；`yield` 之后补清理 engine / 线程池。
+# 🔴 启动副作用只能在 FastAPI 的 lifespan（Lifespan Events）里跑，**禁止回到 import 期**：
+# import 期执行会让任何 `import app.main` 的进程（脚本、`pytest --collect-only`、alembic
+# 自身）都跑一遍数据库迁移（这正是 `start.sh` 里「只能 workers=1」的根因），且没有对应的
+# "结束"钩子释放 engine / 批改线程池，迁移失败还会抛在 uvicorn loader 里难以定位。
+# 顺序固定 迁移 → 日志 → 对账；`yield` 之后补清理 engine / 线程池。
 # =========================================================================== #
 @contextmanager
 def _migration_lock():
@@ -216,10 +213,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# ⚠️ CORSMiddleware 必须在**所有** `@app.middleware("http")` 之后注册（见文件末尾），
-# Starlette 里「后注册 = 更外层」。若在此处注册，它会被租户/日志中间件包在**里层**，
-# 而租户中间件对旧版 token 会直接 `return 401`（不经过内侧的 CORS）—— 该响应缺少
-# `Access-Control-Allow-Origin`，浏览器按 CORS 失败处理，前端拿不到真实状态码。
+# ⚠️ CORSMiddleware 的注册位置有硬约束：必须在**租户中间件之后**，否则租户中间件对旧版
+# token 的早期 401 会被它包在里层、缺 `Access-Control-Allow-Origin`；但必须**早于日志
+# 中间件**，日志要留在最外层。实际注册点与完整理由见下方 `add_middleware(CORSMiddleware)` 处。
 
 # 限流：复用 auth 模块创建的 limiter 实例（slowapi 要求所有被 @limiter.limit 装饰的
 # 路由共享同一个 Limiter 实例，否则计数会各自独立、限流失效）。
@@ -388,10 +384,8 @@ app.include_router(admin.router)
 app.include_router(uploads.router)
 app.include_router(backups.router)
 
-# 🔴 这里**不再**执行 run_migrations() / _setup_file_logging() / 启动对账。
-# 三者已迁到本文件上方的 `lifespan`（FA-01）：import 期没有任何"结束"钩子，
-# engine 与批改线程池无处释放，且任何 `import app.main` 的进程都会跑一遍迁移。
-# 顺序与依赖关系不变（迁移 → 日志 → 对账），见 `_run_startup_tasks`。
+# 🔴 这里**不再**执行 run_migrations() / _setup_file_logging() / 启动对账：三者已迁到
+# 上方 `lifespan`（FA-01，理由见那里的说明），顺序与依赖关系不变（见 `_run_startup_tasks`）。
 
 
 def _reconcile_interrupted_grading() -> None:
@@ -419,7 +413,8 @@ def _reconcile_interrupted_grading() -> None:
 @app.get("/")
 def root():
     # 单端口部署时根路径必须给前端入口：否则用户打开域名看到的是下面这段 JSON。
-    # 注意 FastAPI 按**注册顺序**匹配，此路由先于文件末尾的 SPA 回落注册，无法被后者覆盖。
+    # 注意 FastAPI 按**注册顺序**匹配：此路由在 import 期注册，早于 `_mount_frontend()`
+    # 里的 SPA 回落（`/{full_path:path}`），因此不会被后者覆盖。
     if settings.SERVE_FRONTEND:
         index = Path(settings.FRONTEND_DIST).resolve() / "index.html"
         if index.is_file():
@@ -474,7 +469,7 @@ def metrics(request: Request):
     """Prometheus 指标端点：供 Prometheus / Grafana 抓取。
 
     暴露路径级请求量与状态码分布（潜在信息泄露面），故仅限内网 / 回环来源访问，
-    非内网一律 403（`/health` 保持公开，见上）。
+    非内网一律 403（`/health` 保持公开，见 `health()`）。
     """
     from fastapi.responses import PlainTextResponse
 

@@ -65,12 +65,10 @@ from app.utils import db_today as _db_today
 
 logger = logging.getLogger("teachhub.ai")
 
-# 「AI 凭证未配置」的统一文案：`can_grade`（触发前闸门）与 `grade_submission`
-# （批改执行时的凭证缺失兜底）必须逐字一致 —— 由同一常量保证，改一处即两处同步。
+# 「AI 凭证未配置」统一文案：`can_grade` 与 `grade_submission` 的兜底必须逐字一致 —— 同一常量保证同步。
 _CRED_NOT_CONFIGURED_REASON = "AI 凭证未配置、未启用或密钥不可用"
 
-# 后台批改线程数：批改是 I/O 密集（等模型返回），2 个并发足以消化一个班的提交量，
-# 又不会把上游服务打爆或抢占太多连接。
+# 后台批改线程数：批改是 I/O 密集（等模型返回），2 个并发足以消化一个班的提交量又不打爆上游。
 _MAX_WORKERS = 2
 
 
@@ -79,10 +77,8 @@ def _new_executor() -> ThreadPoolExecutor:
     return ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix="ai-grading")
 
 
-# 模块级线程池。**允许为 None**：应用 lifespan 结束时由 `shutdown_grading_executor`
-# 关闭并置空，下次 `trigger_grading` 再按需重建。这样「关闭 → 再次触发」是安全的
-# —— 测试进程里 TestClient 会反复起停 lifespan，若关闭后不可重建，第二个用例起
-# `trigger_grading` 就会抛 `RuntimeError: cannot schedule new tasks after shutdown`。
+# 模块级线程池，**允许为 None**：lifespan 结束时由 `shutdown_grading_executor` 关闭并置空，下次
+# `trigger_grading` 按需重建 —— 否则测试进程反复起停 lifespan 会抛 cannot schedule new tasks after shutdown。
 _executor: ThreadPoolExecutor | None = _new_executor()
 
 
@@ -232,8 +228,7 @@ def parse_model_output(content: str) -> dict:
 
     score = parsed.get("score")
     if isinstance(score, bool):
-        # 布尔不是合法分数：`int(True) == 1` 会把「true」误当成 1 分（同类陷阱），
-        # 按既有「非法即 None」口径处理，绝不放松为默认分。
+        # 布尔不是合法分数：`int(True) == 1` 会把「true」误当成 1 分，按既有「非法即 None」口径处理。
         score = None
     elif score is not None:
         try:
@@ -287,14 +282,13 @@ def remaining_quota(db: Session) -> int:
 def reserve_quota(db: Session, n: int) -> int:
     """**原子**预留 `n` 次额度，返回实际预留成功的次数（<= n）。
 
-    为什么必须原子：`request_grading` 原本是「查剩余额度 → 截断 → 投递」，两次并发
-    请求会各自读到同一份剩余额度并各自满额投递 ⇒ 实际外呼可达额度的 2 倍，护栏失效。
-    这里对当天计数行加行锁（`SELECT ... FOR UPDATE`；SQLite 为单线程测试环境，
-    不支持该子句、SQLAlchemy 会静默忽略，语义仍正确），在锁内重读并只在额度内自增，
-    把「检查 + 占用」合成为一个原子操作。
+    为什么必须原子：`request_grading` 的「查剩余额度 → 截断 → 投递」在并发下会各自读到同一份
+    剩余额度并各自满额投递 ⇒ 实际外呼达额度的 2 倍，护栏失效。故对当天计数行加行锁
+    （`SELECT ... FOR UPDATE`；SQLite 单线程测试环境静默忽略该子句，语义仍正确），在锁内重读
+    并只在额度内自增，把「检查 + 占用」合成为原子操作。
 
-    语义：预留即代表**将要发生**一次外呼，因此额度在投递前就被占用；任务随后失败
-    也不回退 —— 这是成本护栏应有的方向（宁可少批，不可超支）。
+    语义：预留即代表**将要发生**一次外呼，任务随后失败也不回退 —— 成本护栏的方向（宁可少批，
+    不可超支）。
     """
     if n <= 0:
         return 0
@@ -367,14 +361,12 @@ def reserve_school_quota(db: Session, school_id: int | None, n: int) -> int:
     与 ``reserve_quota`` **完全同构**（S19 行锁 / S20 SAVEPOINT 建行兜底 / S21 只增
     不减），只是表与锁粒度换成 ``(day, school_id)``。
 
-    🔴 **回归承诺的机制保证**（设计 §3 D4/D7）：``limit is None``（未配置校级池 =
-    不限）⇒ **原样返回 n：零锁、零写入、零行为变化** —— 无 ``school_ai_*`` 行时
-    本函数是纯透传，整条链路与改造前 bit-for-bit 一致。
-    ``school_id is None``（历史脏数据）同样经 ``get_school_ai_daily_limit`` 返回
-    None 而透传，不放大管控。
+    🔴 **回归承诺的机制保证**（设计 §3 D4/D7）：``limit is None``（未配置校级池 ⇒ 不限）⇒
+    **原样返回 n：零锁、零写入、零行为变化**，与改造前 bit-for-bit 一致；``school_id is
+    None``（历史脏数据）同样经 ``get_school_ai_daily_limit`` 透传，不放大管控。
 
-    🔴 建行时**显式赋 `school_id`**（铁律 #6）：超管上下文 `before_flush` 不回填，
-    漏赋会落 NULL 且 NOT NULL 约束直接报错。
+    🔴 建行时**显式赋 `school_id`**（铁律 #6）：超管上下文 `before_flush` 不回填，漏赋会落
+    NULL 且 NOT NULL 约束直接报错。
     """
     if n <= 0:
         return 0
@@ -445,12 +437,10 @@ def can_grade(db: Session, school_id: int | None = None) -> tuple[bool, str]:
 
 # ---------------- 结果行读取原语（全局唯一键，一律跳过租户过滤） ----------------
 # 🔴 `ai_grading_results.submission_id` 是**全局唯一**键，结果行的身份与租户无关；
-# 归属异常（`school_id` 为 NULL / 异校）的历史行也必须读得到。此前「skip_tenant_filter +
-# 一段同义注释」在 4 个模块 8 个查询点各手写一份，`progress_for_submissions` 漏加导致
-# 「进度聚合把脏归属行藏成 ungraded → finished=true 停止轮询，而列表 `_ai_status_map`
-# 却显示已批改」的两套口径。现收敛为本节三个原语：**查结果行不许绕开这里**
-# （`reconcile_stale_pending` 的全表 pending 清扫与写入路径 `_upsert_result` 除外——
-# 前者不按 submission_id 定位，后者是写路径且已内置 skip）。
+# 归属异常（`school_id` 为 NULL / 异校）的历史行也必须读得到。此前 8 个查询点各手写一份
+# skip，`progress_for_submissions` 漏加 ⇒「进度把脏归属行藏成 ungraded 而列表显示已批改」
+# 两套口径。现收敛为本节三个原语：**查结果行不许绕开这里**（`reconcile_stale_pending` 全表
+# 清扫与写路径 `_upsert_result` 除外 —— 前者不按 submission_id 定位，后者已内置 skip）。
 def get_result_by_submission(db: Session, submission_id: int) -> AiGradingResult | None:
     """按 ``submission_id`` 取结果行（单行唯一读取出口）。"""
     return (
@@ -522,16 +512,14 @@ def _upsert_result(
     return result
 
 
-# 任务附件文本可占用的输入预算比例（相对于 AI_MAX_INPUT_CHARS）。
-# 附件可能是整本教材，不能让它把学生的提交内容挤出输入上限。
+# 任务附件文本可占用的输入预算比例：附件可能是整本教材，不能把学生的提交内容挤出输入上限。
 _ASSIGNMENT_ATTACHMENT_BUDGET_RATIO = 0.25
 
-# 无论教师传了多少张任务附件图片，**至少为学生自己的材料（提交附件 / 正文内嵌）保留 1 个
-# 图片名额**。否则「老师传了 6 张参考图 → 学生交的东西一张都进不去」，批改会彻底失去依据。
+# 无论教师传多少张任务附件图片，**至少为学生材料（提交附件 / 正文内嵌）保留 1 个图片名额**，
+# 否则教师传满 6 张参考图后学生材料一张都进不去，批改会彻底失去依据。
 _RESERVED_IMAGE_SLOTS_FOR_SUBMISSION = 1
 
-# 文本预算分配常量（见 `_build_messages` 的分段预算）：
-# 任务附件在极端情况下可保留的**最低**比例 —— 学生附件过大时也留一点批改依据；
+# 文本预算分配常量（见 `_build_messages`）：任务附件极端情况下可保留的**最低**比例 —— 学生附件过大时也得留批改依据。
 _MIN_ASSIGNMENT_KEEP_RATIO = 0.15
 # 学生附件在极端情况下**至少**保留的字符数：宁可少给任务附件，也不让学生附件归零。
 _MIN_SUBMISSION_KEEP_CHARS = 1000
@@ -539,20 +527,16 @@ _MIN_SUBMISSION_KEEP_CHARS = 1000
 _REQ_TRUNCATED_MARK = "\n（任务附件过长，此处已截断）"
 _ATT_TRUNCATED_MARK = "\n（⚠️ 学生附件过长，此处已截断；未显示的部分未参与批改）"
 
-# 作业「说明 / 正文」在输入预算中的**上限比例**（RBT-36）。它们是背景资料，本身可能是
-# 一整份任务单——教师把 2 万字任务单粘进「说明」是常规操作。此前这两段既不参与预算、
-# 也不被裁剪，消息骨架直接超过 AI_MAX_INPUT_CHARS，最后一道「从尾部截断」兜底落在
-# 学生正文之前 ⇒ 学生作答整段消失（正是 2026-09-24 那次线上误判的成因）。
+# 作业「说明 / 正文」在输入预算中的**上限比例**（RBT-36）：它们本身可能就是整份任务单（教师
+# 粘 2 万字是常规操作），不封顶则骨架直接超过 AI_MAX_INPUT_CHARS，尾部截断落在学生正文之前
+# ⇒ 学生作答整段消失（2026-09-24 线上误判的成因之一）。
 _HEAD_BUDGET_RATIO = 0.4
 # 正文（学生作答本身）被压缩时插入的标记
 _BODY_TRUNCATED_MARK = "\n（⚠️ 提交正文过长，此处已截断；未显示的部分未参与批改）"
 
-# 学生「在任务单模板上作答」时，提交附件会包含大量与【任务附件】**逐字相同**的模板文字。
-# 原样送模型有两个后果（2026-09-24 线上问题）：
-#   ① 重复的模板段落稀释了学生自己的作答，模型倾向于概括成「附件内容与任务单原文完全一致」，
-#      教师侧看到的是「学生认真做了、却像直接交了任务单」；
-#   ② 白占输入预算，把学生真正的作答挤出上限。
-# 因此把与任务附件逐字相同的**长段落**折叠成一行标记，让学生贡献与模板都看得见。
+# 学生「在任务单模板上作答」时，提交附件含大量与【任务附件】**逐字相同**的模板文字：既稀释
+# 学生作答（模型概括成「附件内容与任务单原文完全一致」），又白占输入预算（2026-09-24 线上问题）。
+# 故 `_fold_duplicate_paragraphs` 把逐字相同的**长段落**折叠成一行标记，让学生贡献与模板都看得见。
 _FOLD_MIN_PARAGRAPH_CHARS = 12
 # 折叠标记：供调用方判断「折叠后是否还剩学生自己的内容」（全部折叠时文本里只剩标记，
 # 仅看 `strip()` 会误判成「部分重合」，从而输出「100% 相同…其余为作答内容」这种自相矛盾的话）。
@@ -572,8 +556,8 @@ _SEGMENT_SPLIT_RE = re.compile(r"(?<=[。！？；!?;\n])")
 def _split_segments(text: str) -> list[str]:
     """切分成「句子 / 段落」序列；`"".join(...)` 可**无损重建**原文。
 
-    为什么不用 `splitlines()`：docx / pdf 抽取出的文本未必按段落换行 ——
-    整篇挤成一行时按行比较**一段都匹配不上**，折叠会彻底失效（实测踩到）。
+    为什么不用 `splitlines()`：docx / pdf 抽出的文本未必按段落换行，整篇挤成一行时
+    按行比较**一段都匹配不上**，折叠彻底失效（实测踩到）。
     """
     return [seg for seg in _SEGMENT_SPLIT_RE.split(text) if seg]
 
@@ -637,10 +621,9 @@ def _extract_assignment_materials(
 ) -> tuple[str, list[str], list[str]]:
     """抽取**教师布置任务时上传的附件**（`assignment_attachments`，一对多）。
 
-    为什么必须有：上机任务常把要求写在附件里（docx / pdf），而 `description` 与
-    `content` 留空。此前批改只读 `assignment.title/description/content`，模型看到的
-    【作业要求】几乎是空的 —— 只能对着学生提交内容凭空找亮点，教师侧表现为
-    「批得头头是道，但完全没按任务要求」（实现缺口，与 PRD §8 Q4「附件纳入批改」不一致）。
+    为什么必须有：上机任务常把要求写在附件里（docx / pdf），而 `description` / `content`
+    留空 —— 只读 `assignment.title/description/content` 时【作业要求】几乎是空的，模型只能
+    凭空找亮点（教师侧表现为「批得头头是道，但完全没按任务要求」，PRD §8 Q4）。
 
     沿用 `extract_attachment` 的降级约定：**永不抛异常**，解析失败只写说明。
     文本总量另设预算（`_ASSIGNMENT_ATTACHMENT_BUDGET_RATIO`）。
@@ -661,24 +644,21 @@ def _extract_assignment_materials(
     truncated = False
 
     for att in assignment.attachments:
-        # cache=True：同一份任务附件会被这个班的**每一份**提交重复抽到，
-        # 保留缓存避免重复读盘 / 重复解析 docx、pdf（见 ai_attachments 的缓存说明）。
+        # cache=True：同一份任务附件会被这个班的**每一份**提交重复抽到，保留缓存避免重复读盘/解析。
         payload = extract_attachment(
             att.filepath,
             att.filename,
             vision_enabled=vision_enabled,
             cache=True,
         )
-        # 🔴 note 必须与「是否真的收进了图」一致：`extract_attachment` 对**成功抽取**的
-        # 图片恒返回 `note="已纳入图片附件（x.png）"`；若先无条件追加该 note、再因
-        # `max_images` 名额把它挤出，同一条 `attachment_used` 里就会同时出现
-        # 「已纳入图片附件（x.png）」与「图片附件超出单次张数上限，未参与批改（x.png）」
-        # ——自相矛盾。故先算名额，再决定追加哪条 note。
+        # 🔴 note 必须与「是否真的收进了图」一致：`extract_attachment` 对成功抽取的图片恒返回
+        # `note="已纳入图片附件（x.png）"`，若先无条件追加再因 `max_images` 挤出，同一条
+        # `attachment_used` 里会同时出现「已纳入」与「超出张数上限，未参与批改」——自相矛盾。
+        # 故先算名额，再决定追加哪条 note。
         if payload.images:
-            # 🔴 图片名额满时**只丢图片、保留文本**：此前在循环开头 `continue`，把
-            # 「超出图片名额」的**所有类型**附件整条丢弃 —— 教师先传够图片、再传任务单
-            # 文档（docx/pdf/txt）时，文档正文完全不进 prompt，且被误标为
-            # 「图片附件超出单次张数上限」。改为照常抽取，只是「名额满则不再收图」。
+            # 🔴 图片名额满时**只丢图片、保留文本**：此前在循环开头 `continue` 会把超出名额的
+            # **所有类型**附件整条丢弃 —— 教师先传够图片再传任务单文档时正文完全不进 prompt。
+            # 改为照常抽取，只是「名额满则不再收图」。
             room = max_images - len(images)
             taken = payload.images[:room] if room > 0 else []
             images.extend(taken)
@@ -713,11 +693,9 @@ def _extract_assignment_materials(
 def _clip_assignment_head(assignment, budget: int) -> tuple[str, str, int]:
     """把「作业说明 / 正文」裁到 ``budget`` 字符以内，返回 ``(说明, 正文, 被截掉的字符数)``。
 
-    🔴 为什么必须裁（2026-10-25 修 RBT-36 / RDB-25）：这两段此前**既不参与预算、
-    也不被裁剪**，于是「教师把一整份任务单粘进说明」这一常规操作会让消息骨架本身
-    超过 ``AI_MAX_INPUT_CHARS``；压缩任务/学生附件的两级兜底因此全部失效，
-    最终落到「从整串尾部截断」——而学生正文正好排在骨架之后 ⇒ **作答整段消失**，
-    模型只看到模板原文，判成「附件内容与任务单原文完全一致」。
+    🔴 为什么必须裁（2026-10-25 修 RBT-36 / RDB-25）：这两段**既不参与预算、也不被裁剪**，
+    教师把整份任务单粘进说明就让消息骨架超过 ``AI_MAX_INPUT_CHARS``，压缩附件的两级兜底
+    全部失效 → 落到「从整串尾部截断」⇒ **学生作答整段消失**（模型只看到模板原文）。
 
     分配策略：两段都非空时用**水位法**（先各占一半，剩余额度让给对方），
     避免其中一段独吞配额；只有一段时它独占。
@@ -753,31 +731,18 @@ def _build_messages(
     """构造批改请求消息（作业要求 + 任务附件 + 学生正文 + 学生附件 + 图片）。
 
     ``content_text`` 是**已把内嵌图片换成占位说明**的正文（见
-    `ai_attachments.extract_inline_images`），不再直接取 `submission.content` ——
-    否则正文里的图片引用（``![](/uploads/x.png)``）对模型只是一串访问不到的 URL。
+    `ai_attachments.extract_inline_images`）—— 直接取 `submission.content` 的话，正文里的
+    ``![](/uploads/x.png)`` 对模型只是一串访问不到的 URL。``requirement_text`` 是**教师任务
+    附件**抽取出的文本（见 `_extract_assignment_materials`）。``attachment_note`` 是**学生附件**
+    的补充说明（如「与任务附件重合的模板段落已折叠」），渲染在【附件内容】标题下方。
 
-    ``requirement_text`` 是**教师任务附件**抽取出的文本（见
-    `_extract_assignment_materials`）：上机任务常把要求写在附件里、`description`
-    留空，缺了它【作业要求】就是空的。
+    ``budget_notes``：传入列表时，把「哪一段因输入预算被截断了多少」追加进去，供调用方落进
+    `attachment_used` 给教师看 —— **截断必须对教师可见**，否则教师会把「内容没送到」误当成
+    「学生没做」。
 
-    ``attachment_note`` 是**学生附件**的补充说明（如「与任务附件重合的模板段落已折叠」），
-    渲染在【附件内容】标题下方。
-
-    ``budget_notes``：传入列表时，把「哪一段因输入预算被截断了多少」追加进去，
-    供调用方落进 `attachment_used` 给教师看 —— **截断必须对教师可见**，
-    否则教师会把「内容没送到」误当成「学生没做」。
-
-    🔴 预算分配原则（2026-09-24 首修，2026-10-25 补全）：**作业说明/正文先按比例封顶，
-    然后任务附件让位，学生附件次之，学生正文最后才动，且任何截断都必须写进
-    ``budget_notes``**。
-
-    历史教训（两次同一现象）：学生习惯把答案写在任务单模板的**末尾**，模板原文却占绝大
-    篇幅，于是「从整串尾部截一刀」砍掉的永远是作答内容，模型只看到模板原文，判成
-    「附件内容与任务单原文完全一致」（线上被误读为「学生直接交了任务单」）。
-    2026-09-24 只把「任务附件 / 学生附件」纳入分段预算，**作业说明与正文（`head_parts`）
-    仍不参与**——教师把一整份任务单粘进「说明」时，骨架本身就超限，分级压缩全部失效，
-    最终仍从尾部砍，学生作答再次整段消失且 `budget_notes` 为空（RBT-36 / RDB-25）。
-    现在四级预算依次为：
+    🔴 预算分配原则（2026-09-24 首修，2026-10-25 补全 RBT-36 / RDB-25）：**作业说明/正文先按
+    比例封顶，然后任务附件让位，学生附件次之，学生正文最后才动，且任何截断都必须写进
+    ``budget_notes``**。四级顺序（历史教训：从整串尾部砍掉的永远是写在模板末尾的作答内容）：
 
     1. 作业说明/正文 → 封顶 ``_HEAD_BUDGET_RATIO``；
     2. 任务附件 → 让学生附件先放；
@@ -791,8 +756,7 @@ def _build_messages(
         and ((assignment.description or "").strip() or (assignment.content or "").strip())
     )
 
-    # 作业「说明 / 正文」先按比例封顶：不封顶时它们会把整条消息顶过上限，
-    # 让后面几级预算全部失效（RBT-36）。
+    # 作业「说明 / 正文」先按比例封顶：不封顶时它们会把整条消息顶过上限，后面几级预算全部失效（RBT-36）。
     head_desc, head_content, head_cut = _clip_assignment_head(
         assignment, int(limit * _HEAD_BUDGET_RATIO)
     )
@@ -826,8 +790,7 @@ def _build_messages(
         if req_text:
             parts.append(f"\n【任务附件】\n{req_text}")
         elif assignment is not None and not has_text_material:
-            # 既无文字说明也无可用任务附件：必须显式告知，否则模型会自己编一套评分标准，
-            # 而教师看到的是一份「有模有样但无依据」的批改（比报错更危险）。
+            # 既无文字说明也无可用任务附件：必须显式告知，否则模型会自己编一套评分标准且「有模有样」。
             parts.append(
                 "\n（⚠️ 本作业既无文字说明、也没有可解析的任务附件，"
                 "无法核对「是否达成任务要求」；请只评价提交内容本身，不要臆测任务要求。）"
@@ -843,8 +806,7 @@ def _build_messages(
         return "\n".join(parts)
 
     # ---------- 分段预算：任务附件先让位，学生附件最后才动 ----------
-    # 以「两段都非空」渲染出的骨架长度作为固定开销（已含附件说明），避免低估；
-    # 再预留两个截断标记的位置。
+    # 以「两段都非空」渲染出的骨架长度作为固定开销（已含附件说明），再预留两个截断标记的位置。
     skeleton = len(render("x", "x")) - 2
     avail = max(0, limit - skeleton - len(_REQ_TRUNCATED_MARK) - len(_ATT_TRUNCATED_MARK))
 
@@ -902,9 +864,8 @@ def _build_messages(
             )
         text = render(req_text, att_text)
 
-    # 最后手段：走到这里只剩「学生正文自己就超限」这一种可能（说明/正文已封顶、
-    # 任务附件与学生附件均已压到 0）。此时**削正文尾部**，而不是从整串尾部砍 ——
-    # 后者会把正文整段切掉（RBT-36 的原始现象），且不会留下任何提示。
+    # 最后手段：走到这里只剩「学生正文自己就超限」这一种可能（其余都已压到 0）。此时
+    # **削正文尾部**而非从整串尾部砍 —— 后者会把正文整段切掉（RBT-36 原始现象）且无提示。
     if len(text) > limit:
         body_full = len(body)
         # 预留截断标记自身的长度，避免「削完仍超限」再来一轮
@@ -917,9 +878,8 @@ def _build_messages(
         text = render(req_text, att_text)
 
     # 终极兜底：连正文都清零仍超限（说明/正文 + 各类标记本身超限，理论上不会发生）。
-    # 这一步必须留痕 —— 「截断对学生评价的影响」不允许静默发生。
-    # ⚠️ 截到 ``limit - len(标记)``：旧写法 ``text[:limit] + 标记`` 会把结果顶到
-    # ``limit + 标记长度``，正是这条兜底自己越界的原因之一。
+    # 这一步必须留痕 —— 「截断对学生评价的影响」不允许静默发生。⚠️ 必须截到
+    # ``limit - len(标记)``：旧写法 ``text[:limit] + 标记`` 会顶到 ``limit + 标记长度``。
     if len(text) > limit:
         cut = len(text) - limit
         mark = "\n（内容过长已截断）"
@@ -974,10 +934,10 @@ def _maybe_auto_publish(db: Session, result: AiGradingResult, submission: Submis
 def _publish_excellent(db: Session, result: AiGradingResult, submission: Submission) -> None:
     """自动入库的实际动作；异常由 `_maybe_auto_publish` 统一兜底。
 
-    写路径唯一真源在 ``excellent_service.create_excellent``（2026-12-05 深模块
-    候选 2 收敛）：全局唯一键预检 skip + ``school_id`` 显式取提交归属 + 已存在
-    不重复写入，与教师评选（``homework_service.mark_excellent``）共用同一组
-    领域规则 —— 本函数只决定「何时入库、以谁的名义、静默跳过还是 400」。
+    写路径唯一真源：``excellent_service.create_excellent``（全局唯一键预检 skip +
+    ``school_id`` 取提交归属 + 已存在不重复写入），与教师评选
+    ``homework_service.mark_excellent`` 共用同一组领域规则 —— 本函数只决定「何时入库、
+    以谁的名义、静默跳过还是 400」。
     """
     if result.status != STATUS_SUCCESS or not result.is_excellent_candidate:
         return
@@ -1044,19 +1004,17 @@ _TRUNCATION_RETRY_FACTOR = 3
 def _record_extra_grade_call(db: Session, school_id: int | None) -> None:
     """截断重试产生了**第二次**外呼 → 补记一次额度（只增不减方向，符合 S21）。
 
-    平台池行必定存在（预留时已建）；校级池行仅在配置了上限时才存在 —— 无行则跳过
-    （与 `reserve_school_quota` 的「无校级配置 = 零写入」语义一致）。
+    平台池行必定存在（预留时已建）；校级池行仅在配置了上限时才存在，无行则跳过（与
+    `reserve_school_quota` 的「无校级配置 = 零写入」语义一致）。
 
-    一次提交的额度预留只记 **1** 次（见 `request_grading` / `reserve_quota`）；当
-    `_call_model` 因输出截断而再 invoke 一次时，本函数补记第 **2** 次，使「额度记账」
-    与「实际外呼次数」一致（此前成本刹车少记一次）。
+    一次提交的额度预留只记 **1** 次（见 `request_grading` / `reserve_quota`）；`_call_model`
+    因截断而再 invoke 一次时本函数补记第 **2** 次，使「额度记账」与实际外呼次数一致。
 
-    🔴 校级池查询必须照抄 `reserve_school_quota` / `school_today_call_count` 的风格：
-    显式写 `school_id == school_id` 条件 —— 该表含 `school_id`，超管上下文（tenant
-    scope=None）不注入租户条件，漏写会把任意学校的行错当本校行。
+    🔴 校级池查询必须照抄 `reserve_school_quota` / `school_today_call_count` 的风格：显式写
+    `school_id == school_id` 条件 —— 超管上下文（tenant scope=None）不注入租户条件，漏写会把
+    任意学校的行错当本校行。
 
-    🔴 整个函数体被 try/except 包住：补记额度失败**绝不能**影响正在进行的批改，
-    异常一律 rollback + 吞掉。
+    🔴 整个函数体被 try/except 包住：补记额度失败**绝不能**影响正在进行的批改，异常一律 rollback + 吞掉。
     """
     try:
         day = _db_today(db)
@@ -1103,19 +1061,18 @@ def _call_model(
     """调用模型；输出被截断（含正文被思考挤空）时用更大预算重试**一次**。
 
     推理模型下，思考 token 与正文共用 max_tokens 预算，极端情况下正文仍可能被挤空
-    （finish_reason == "length" 但 content 为空，或 content 非空但被截断）。此时用更大
-    预算重试一次，可能拿到完整正文；超过上限（AI_MAX_TOKENS_CEILING）则不再放大。
+    （finish_reason == "length" 但 content 为空，或 content 非空但被截断）。此时用更大预算
+    重试一次，可能拿到完整正文；超过上限（AI_MAX_TOKENS_CEILING）则不再放大。
 
     Args:
-        timeout: 单次外呼超时（秒），``None`` 取 `settings.AI_REQUEST_TIMEOUT`。
-            批改走后台线程、无人等结果，缺省即可；**同步**链路（`ai_analysis`）必须
-            显式传入自己的更短上限 —— 它最坏会外呼 2 次，而教师在弹窗里线性等待，
-            单次超时直接决定「前端会不会先于后端放弃」。
+        timeout: 单次外呼超时（秒），``None`` 取 `settings.AI_REQUEST_TIMEOUT`。批改走后台
+            线程无人等结果，缺省即可；**同步**链路（`ai_analysis`）必须显式传入自己的更短上限
+            —— 它最坏外呼 2 次，而教师在弹窗里线性等待，单次超时决定「前端会不会先放弃」。
 
-    🔴 额度记账：一次提交的额度预留只在 `request_grading` 记 **1** 次（按提交数）。
-    本函数若因截断而**额外 invoke 一次**，会在重试前调用 `_record_extra_grade_call`
-    补记 **1** 次（仅当 `db` 非 None）—— 一次逻辑批改最多 2 次真实外呼，成本刹车
-    必须与之一致。语义=「预留即占用」：即使重试随后失败也不回退（S21）。
+    🔴 额度记账：一次提交的额度预留只在 `request_grading` 记 **1** 次（按提交数）。本函数若因
+    截断而**额外 invoke 一次**，会在重试前调用 `_record_extra_grade_call` 补记 **1** 次（仅当
+    `db` 非 None）—— 一次逻辑批改最多 2 次真实外呼，成本刹车必须与之一致。语义=「预留即占用」：
+    即使重试随后失败也不回退（S21）。
     """
     def invoke(budget: int) -> dict:
         return chat_completion(
@@ -1173,22 +1130,18 @@ def grade_submission(db: Session, submission_id: int) -> AiGradingResult:
     if submission is None:
         raise AiClientError("提交不存在")
     # 提交归属学校：用于显式回填结果行的 school_id（见下方 pending 落库与诚实性守卫）。
-    # 后台线程租户上下文可能为 None（作业 school_id 为 NULL），此时 ORM `before_flush`
-    # 自动填充是空操作，结果行会落成对所有租户不可见，故必须显式携带。
+    # 后台线程租户上下文可能为 None（作业 school_id 为 NULL），ORM `before_flush` 自动填充
+    # 是空操作 ⇒ 结果行会落成对所有租户不可见，必须显式携带。
     owner_school_id = submission.school_id
-    # 记录批改所依据的**内容版本**：模型调用是慢 I/O，期间学生可能重交
-    # （`submit` 会原地改写 content 并作废旧结果）。成功写回前必须确认内容未变，
-    # 否则结果会被贴到一份它从未批过的新内容上（见 `_submission_changed`）。
+    # 记录批改所依据的**内容版本**：模型调用是慢 I/O，期间学生可能重交（`submit` 会原地改写
+    # content 并作废旧结果）。成功写回前必须确认内容未变（见 `_submission_changed`）。
     content_fingerprint = _content_fingerprint(submission)
 
     cred = active_credential(db)
     if cred is None:
-        # 🔴 必须**显式回填 school_id 并 commit**：`_upsert_result` 只 setattr / db.add，
-        # 不提交；`grade_submission` 正常返回后 `_run_grading` 不 commit 就 `db.close()`
-        # ⇒ 未提交的写回被丢弃。而 `_prewrite_pending` 已把该行 commit 成 `pending`，
-        # 于是结果行会**永久停在 pending**（教师端一直显示「批改中」、`progress` 的
-        # pending 恒 >0 ⇒ 前端轮询不终止）。与本函数「空提交分支」及 `_run_grading`
-        # 兜底分支保持同口径（都显式带 school_id 且各自 commit）。
+        # 🔴 必须**显式回填 school_id 并 commit**：`_upsert_result` 只 setattr / db.add 不提交，
+        # 而 `_run_grading` 随后 `db.close()` ⇒ 写回被丢弃，结果行**永久停在 pending**（教师端
+        # 一直显示「批改中」、轮询不终止）。与「空提交分支」及 `_run_grading` 兜底同口径。
         result = _upsert_result(
             db,
             submission_id,
@@ -1210,25 +1163,21 @@ def grade_submission(db: Session, submission_id: int) -> AiGradingResult:
             ),
         )
     )
-    # ② 学生提交附件。filepath 只承载「单个上传附件」；学生用富文本编辑器插入的图片写在
-    # content 里的 Markdown（`![](/uploads/x.png)`），filepath 仍为空 —— 必须单独抽取，
-    # 否则模型只拿到一串访问不到的 URL，完全看不到图片（历史缺陷）。
+    # ② 学生提交附件。filepath 只承载单个上传附件；富文本内嵌图片写在 content 的 Markdown
+    # （`![](/uploads/x.png)`）里、filepath 仍为空 —— 必须单独抽取，否则模型只拿到一串死链。
     payload = extract_attachment(
         submission.filepath, submission.filename, vision_enabled=cred.vision_enabled
     )
-    # ②' 学生附件的「模板折叠」：学生常在教师下发的任务单里直接作答后原样交回，
-    # 附件里大量段落与【任务附件】逐字相同。原样送模型会把模板原文当成学生成果、
-    # 并挤占输入预算，模型因此倾向于概括成「附件内容与任务单原文完全一致」
-    # （2026-09-24 线上问题：学生认真做了，却被批成「直接交了任务单」）。
-    # 折叠只动**与任务附件逐字相同**的长段落，学生自己的作答一字不改。
+    # ②' 学生附件的「模板折叠」：学生常在任务单里直接作答后原样交回，附件大量段落与【任务附件】
+    # 逐字相同 —— 原样送模型会把模板原文当成学生成果并挤占预算（2026-09-24 线上问题）。
+    # 只折叠逐字相同的**长段落**，学生作答一字不改。
     student_text, folded, compared, _folded_chars = _fold_duplicate_paragraphs(
         payload.text, requirement_text
     )
     attachment_note = ""
     if folded and compared:
-        # 用「去掉折叠标记后是否还剩内容」判断，而不是 `student_text.strip()` ——
-        # 全部折叠时文本里只剩折叠标记，strip() 之后仍非空，会误走「部分重合」分支，
-        # 说出「100% 与任务单相同…其余为学生的作答内容」这种自相矛盾的话。
+        # 用「去掉折叠标记后是否还剩内容」判断，而不是 `student_text.strip()` —— 全部折叠时文本里
+        # 只剩标记，strip() 之后仍非空，会误走「部分重合」分支，说出「100% 相同…其余为作答内容」。
         meaningful = _TEMPLATE_FOLD_MARK_RE.sub("", student_text).strip()
         if meaningful:
             attachment_note = (
@@ -1242,7 +1191,6 @@ def grade_submission(db: Session, submission_id: int) -> AiGradingResult:
                 "未见学生新增或修改的内容"
             )
     # ③ 内嵌图片按「剩余预算」抽取：全局合计不超过 AI_MAX_IMAGES（修缺陷 5）。
-    # 例如任务附件 + 提交附件已占 2 张，正文内嵌最多再取 AI_MAX_IMAGES - 2 张。
     inline = extract_inline_images(
         submission.content or "",
         vision_enabled=cred.vision_enabled,
@@ -1252,9 +1200,8 @@ def grade_submission(db: Session, submission_id: int) -> AiGradingResult:
     )
     images = requirement_images + payload.images + inline.images
 
-    # 整批图片总字节护栏：data URL 累加超过 AI_IMAGE_MAX_TOTAL_BYTES 的丢弃
-    # （保持顺序、靠前优先），并追加说明。说明并入现有 attachment_used 的组装方式，
-    # 不新增数据库字段。
+    # 整批图片总字节护栏：data URL 累加超过 AI_IMAGE_MAX_TOTAL_BYTES 的丢弃（保持顺序、靠前优先），
+    # 说明并入现有 `attachment_used` 组装方式，不新增数据库字段。
     kept_images: list[str] = []
     total = 0
     dropped = 0
@@ -1266,21 +1213,17 @@ def grade_submission(db: Session, submission_id: int) -> AiGradingResult:
         kept_images.append(url)
     images = kept_images
 
-    # 前置短路：正文 + 学生附件**抽取得到的**文本/图片全为空 ⇒ 确实无可评内容。
-    # 覆盖「有附件但抽取不到内容」的情形（`.zip/.doc/.xls` 等不支持格式、图片 OCR
-    # 不可用），以及「vision 关闭 + 正文只含图片引用」的情形 —— 后者的 `inline.text`
-    # 会被填成占位符 `IMAGE_SKIPPED_MARKER`，若只看 `strip()` 非空就会白外呼一次、
-    # 只拿回一个纯占位符提示（无效外呼）。结论确定，无需外呼；额度已在上游预留且
-    # 不退还（S21），此处只省掉那次无意义外呼。落确定性 failed 行并 commit，教师才能
-    # 看到解释（否则永远停在 pending）。
+    # 前置短路：正文 + 学生附件**抽取得到的**文本/图片全为空 ⇒ 确实无可评内容。覆盖
+    # 「有附件但抽取不到内容」（`.zip/.doc/.xls` 不支持格式、OCR 不可用）与「vision 关闭 + 正文
+    # 只含图片引用」（`inline.text` 被填成 `IMAGE_SKIPPED_MARKER`，只看非空会白外呼）两种情形。
+    # 额度已在上游预留且不退还（S21），此处只省掉那次外呼；落 failed 行并 commit 教师才看得到解释。
     # 🔴 必须用**原始** `payload.text` 判断**附件文本**，不能改用折叠后的 `student_text`
     # —— 否则会误伤「模板折叠」行为：学生原样交回任务单时（正文空、附件全是模板原文）
     # 应由模型判定，不能本地短路（2026-09-24 线上修复）。
     # 🔴 vision **开启**且图片可用时 `images` 非空 ⇒ 下方条件恒不成立，绝不短路。
     inline_body = (inline.text or "").replace(IMAGE_SKIPPED_MARKER, "").strip()
     if not inline_body and not (payload.text or "").strip() and not images:
-        # 把「为什么图片没参与」的原因拼到末尾（如「内嵌图片未参与批改：未启用多模态
-        # （x.png）」），否则教师会误以为「学生什么都没交」。
+        # 把「为什么图片没参与」的原因拼到末尾，否则教师会误以为「学生什么都没交」。
         error = "未提交可评内容（无可评正文/附件文本/图片），未调用模型"
         reasons = [n for n in [payload.note, *inline.notes] if n]
         if reasons:
@@ -1305,8 +1248,7 @@ def grade_submission(db: Session, submission_id: int) -> AiGradingResult:
             f"{settings.AI_IMAGE_MAX_TOTAL_BYTES // (1024 * 1024)}MB 上限未参与批改）"
         )
     note = "；".join(n for n in note_parts if n)
-    # 输入预算截断的说明由 `_build_messages` 回填 —— 教师必须能看到
-    # 「这次批改依据不全」，否则会把「内容没送到」误当成「学生没做」。
+    # 输入预算截断的说明由 `_build_messages` 回填 —— 教师必须能看到「这次批改依据不全」。
     budget_notes: list[str] = []
     messages = _build_messages(
         assignment,
@@ -1346,8 +1288,7 @@ def grade_submission(db: Session, submission_id: int) -> AiGradingResult:
         result.status = STATUS_FAILED
         result.error = str(exc)
         if images:
-            # 带图调用失败时，最常见的原因是所配模型不支持图片输入。给出可操作提示，
-            # 否则「图片明明传了、批改却失败」在生产里很难排查。
+            # 带图调用失败最常见的原因是所配模型不支持图片输入，给出可操作提示便于生产排查。
             result.error += (
                 f"（本次批改包含 {len(images)} 张图片；若上游模型不支持图片输入，"
                 "请在平台设置中关闭「多模态」或改配支持视觉的模型）"
@@ -1362,10 +1303,8 @@ def grade_submission(db: Session, submission_id: int) -> AiGradingResult:
     # 记 failed 让教师看到「需重新批改」，而不是把结果贴到它从未批过的新内容上。
     if _submission_changed(db, submission, content_fingerprint):
         logger.info("提交内容在批改期间已更新，丢弃本次结果 submission=%s", submission_id)
-        # 显式带归属（同 cred-None / 空短路 / 诚实性守卫分支口径）：重交会把 pending
-        # 结果行删掉（`_discard_ai_grading`），此处是 INSERT 而非 UPDATE —— 租户上下文
-        # 为 None（平台超管触发）时 ORM 自动填充是空操作，不显式传 school_id 会落成
-        # 对所有租户不可见的 NULL 行。
+        # 显式带归属（同 cred-None / 空短路 / 诚实性守卫口径）：重交会删掉 pending 行
+        # （`_discard_ai_grading`），此处是 INSERT；不传 school_id 会落成不可见的 NULL 行。
         result = _upsert_result(
             db,
             submission_id,
@@ -1376,9 +1315,8 @@ def grade_submission(db: Session, submission_id: int) -> AiGradingResult:
         db.commit()
         return result
 
-    # 诚实性守卫：模型输出被截断（非合法 JSON）或未解析成功时，绝不假装成功 ——
-    # 否则教师会看到「有总评、没亮点/改进建议」的残缺批改。桩/旧调用不带
-    # finish_reason（为 None）→ 视为未截断，保持向后兼容。
+    # 诚实性守卫：模型输出被截断（非合法 JSON）或未解析成功时绝不假装成功 —— 否则教师会看到
+    # 「有总评、没亮点/改进建议」的残缺批改。缺 finish_reason（None）→ 视为未截断（向后兼容）。
     truncated = response.get("finish_reason") == "length"
     if truncated or not parsed.get("parsed", False):
         result = _upsert_result(
@@ -1408,9 +1346,8 @@ def grade_submission(db: Session, submission_id: int) -> AiGradingResult:
     result.summary = parsed["summary"] or None
     result.strengths = parsed["strengths"] or None
     result.improvements = parsed["improvements"] or None
-    # 用户要求「AI 评阅必须赋分」：prompt 已强约束不得留空，此处再兜一层 ——
-    # 模型偶尔仍会返回 null（如自称「资料不足，无法评价」），按最低分 0 落库，
-    # 保证教师侧「分数段分布」不会再出现「AI 无分」的空档（2026-10-11 需求）。
+    # 用户要求「AI 评阅必须赋分」（2026-10-11 需求）：prompt 已强约束不得留空，此处再兜一层 ——
+    # 模型偶尔仍返回 null（如自称「资料不足」），按最低分 0 落库，「分数段分布」不再有空档。
     # 注意：解析失败 / 非法值（如 score:true）仍按 failed 处理，不会走到这里。
     result.score = parsed["score"] if parsed["score"] is not None else 0
     result.is_excellent_candidate = parsed["is_excellent_candidate"]
@@ -1421,10 +1358,9 @@ def grade_submission(db: Session, submission_id: int) -> AiGradingResult:
     db.commit()
 
     _maybe_auto_publish(db, result, submission)
-    # 成本可观测：一个班批改时，系统提示与任务附件在**每份**请求里重复出现，
-    # 命中上游前缀缓存的部分按 1/10~1/50 计价。没有这一行，
-    # 「附件重复送了 40 次到底花了多少钱」只能靠猜。缓存命中为 None 表示
-    # 该端点未回传缓存字段（如中转聚合平台），此时重复内容确实按原价计费。
+    # 成本可观测：一个班批改时系统提示与任务附件在**每份**请求里重复出现，命中上游前缀缓存的
+    # 部分按 1/10~1/50 计价 —— 没有这一行「附件重复送了 40 次花了多少钱」只能靠猜。
+    # 缓存命中为 None 表示该端点未回传缓存字段（如中转聚合平台），此时按原价计费。
     logger.info(
         "AI 批改完成 submission=%s prompt_tokens=%s 缓存命中=%s",
         submission_id,
@@ -1449,9 +1385,8 @@ def _run_grading(submission_id: int, school_id: int | None) -> None:
         try:
             db.rollback()
             with tenant_scope(school_id):
-                # 兜底只负责把「卡在 pending」的行收敛为 failed。若批改其实**已经成功
-                # 落库**（异常发生在成功 commit 之后的收尾步骤），绝不能把 success
-                # 回写成 failed —— 那会凭空毁掉一次已完成的批改。
+                # 兜底只把「卡在 pending」的行收敛为 failed：异常可能发生在成功 commit 之后
+                # 的收尾步骤，绝不能把 success 回写成 failed —— 那会凭空毁掉一次已完成的批改。
                 row = get_result_by_submission(db, submission_id)
                 if row is not None and row.status == STATUS_SUCCESS:
                     logger.info(
@@ -1459,8 +1394,7 @@ def _run_grading(submission_id: int, school_id: int | None) -> None:
                         submission_id,
                     )
                     return
-                # 显式带归属：租户上下文为 None 时 ORM 自动填充是空操作，
-                # 失败行会落成 school_id=NULL 而对所有租户不可见。
+                # 显式带归属：租户上下文为 None 时 ORM 自动填充是空操作，失败行会落成 school_id=NULL。
                 _upsert_result(
                     db,
                     submission_id,
@@ -1488,11 +1422,10 @@ def _apply_prewrite(
     拆成独立函数是为了能在 commit 撞唯一索引后整体重放一次（见 `_prewrite_pending`）。
 
     Returns:
-        本次**实际认领**（应当投递）的 submission_id 列表。已在 `pending` 的行视为
-        「他人正在处理」而跳过（**占位即认领**）：真并发下两个批量请求可能都读到
-        「无 pending」⇒ 各自投递同一批 ⇒ 重复外呼；让先到者占位、后到者跳过即可。
-        其余分支（`row is None` 新建 / 非 pending 覆盖）保持原行为 —— 尤其**不动**
-        「覆盖 success 行以支持合法重批」的行为。
+        本次**实际认领**（应当投递）的 submission_id 列表。已在 `pending` 的行视为「他人正在
+        处理」而跳过（**占位即认领**）：真并发下两个批量请求可能都读到「无 pending」⇒ 各自投递
+        同一批 ⇒ 重复外呼。其余分支（`row is None` 新建 / 非 pending 覆盖）保持原行为 ——
+        尤其**不动**「覆盖 success 行以支持合法重批」的行为。
     """
     existing = results_map(db, submission_ids)
     claimed: list[int] = []
@@ -1504,10 +1437,9 @@ def _apply_prewrite(
         if row is None:
             row = AiGradingResult(submission_id=sid)
             db.add(row)
-        # 显式归属：触发方可能是平台超管（JWT 无 school_id）→ 租户上下文为 None，
-        # 此时 ORM `before_flush` 自动填充是空操作，行会落成 school_id=NULL、
-        # 对所有租户不可见，随后被租户过滤挡住 → 重复 INSERT → 1062
-        # （2026-09-22 线上事故）。仅在为空时回填，绝不覆盖已有归属。
+        # 显式归属：触发方可能是平台超管（JWT 无 school_id）→ 租户上下文为 None，ORM 自动填充
+        # 是空操作 ⇒ 行落成 school_id=NULL → 重复 INSERT → 1062（2026-09-22 线上事故）。
+        # 仅在为空时回填，绝不覆盖已有归属。
         if school_id is not None and row.school_id is None:
             row.school_id = school_id
         row.status = STATUS_PENDING
@@ -1546,14 +1478,12 @@ def request_grading(
     """教师手动触发的统一入口：校验总开关/学校闸/凭证/额度后投递线程池。
 
     额度是**双闸门**（docs/DESIGN-AI校级能力.md §3 D4）：一次触发同时预留**学校池**
-    与**平台池**，任一不足即拒。批量触发必须先**原子预留**额度再投递，按预留到的
-    数量截断 —— 宁可少批几份并如实回报，也不能投出超过额度的任务（`reserve_quota`
-    / `reserve_school_quota` 把「检查 + 占用」合并，避免并发下各自满额投递而超发）。
+    与**平台池**，任一不足即拒。批量触发必须先**原子预留**再投递，按预留到的数量截断 ——
+    宁可少批几份并如实回报，也不能投出超额度的任务。
 
-    🔴 **空提交前置过滤**：正文与附件路径都为空的提交（确实无可评内容）在**预留额度
-    之前**被剔除 —— `reserve_quota` 的额度「预留即占用、任务失败也不退还」（S21），
-    若放过去就会白吃教师额度。这些提交落一条确定性的 `failed` 结果行（不派发、不占
-    额度），否则教师会看到它们永远停在 `ungraded` 且无任何解释。
+    🔴 **空提交前置过滤**：正文与附件路径都为空的提交在**预留额度之前**被剔除 ——
+    「预留即占用、失败也不退还」（S21），放过去就白吃教师额度。它们落一条确定性的
+    `failed` 结果行（不派发、不占额度），否则教师会看到它们永远停在 `ungraded` 且无解释。
 
     Returns:
         ``{queued, skipped, reason}``：实际投递数、因额度不足被截断的份数、
@@ -1571,10 +1501,9 @@ def request_grading(
     if not allowed:
         return _reject(reason)
 
-    # 前置过滤「确实无可评内容」的提交：正文与 filepath 均为空（真正的空壳提交）。
-    # 必须放在**预留额度之前**：额度预留即占用且不退还（S21），放过去等于白吃额度。
-    # 注意：附件存在但抽取不到文本/图片（.zip/.doc 等不支持格式）由 `grade_submission`
-    # 内部的短路兜底，这里只按「正文 + filepath 是否为空」快速判定。
+    # 前置过滤「确实无可评内容」的提交：正文与 filepath 均为空（真正的空壳提交）。必须放在
+    # **预留额度之前**（预留即占用且不退还，S21），放过去等于白吃额度。附件存在但抽取不到
+    # 文本/图片（.zip/.doc 等）由 `grade_submission` 内部短路兜底。
     rows = {
         sid: (content, filepath)
         for sid, content, filepath in db.query(
@@ -1591,8 +1520,7 @@ def request_grading(
         and not (rows[sid][1] or "").strip()
     ]
     if blank_ids:
-        # 落确定性 failed 行：这些提交不占额度、不派发，但必须让教师看到解释，
-        # 否则它们会永远停在 ungraded（相比现状是可见性回退）。
+        # 落确定性 failed 行：这些提交不占额度、不派发，但必须让教师看到解释，否则永远停在 ungraded。
         for sid in blank_ids:
             _upsert_result(
                 db,
@@ -1603,9 +1531,8 @@ def request_grading(
             )
         db.commit()
     blank_set = set(blank_ids)
-    # 🔴 只保留**实存**的提交 id：`submission_ids` 里可能混入数据库里已不存在的 id
-    # （前端拿着过期列表触发批量批改）。`blank_ids` 只收实存行的空壳，若不在此处
-    # 过滤，幽灵 id 会流入 gradeable_ids → 预留额度 + 预写 pending 行，在 MySQL 上
+    # 🔴 只保留**实存**的提交 id：`submission_ids` 里可能混入库里已不存在的 id（前端拿过期列表
+    # 触发批量批改），不过滤则幽灵 id 流入 gradeable_ids → 预留额度 + 预写 pending，在 MySQL 上
     # 撞 submissions 外键直接 500。`rows` 的键即一次性查回的实存 id 集合。
     gradeable_ids = [
         sid for sid in submission_ids if sid in rows and sid not in blank_set
@@ -1614,35 +1541,31 @@ def request_grading(
         # 不要返回 `_school_pool_exhausted_reason`：那是误导（额度根本没动）。
         return _reject("提交无可评内容（正文与附件均为空）")
 
-    # 🔴 先**原子预留**额度，再按预留到的数量投递：把「查额度 → 截断 → 投递」三步
-    # 合成一个原子操作，消除并发批量触发各自按同一份剩余额度满额投递导致的超发
-    # （超发即护栏失效）。
-    # 预留顺序按设计 §3 D4：**学校池先扣（细粒度先扣，与学伴一致）→ 平台池后扣**，
-    # 平台池预留上限取学校池已给到的量（min 截断）。无校级配置（limit=None）时
-    # `reserve_school_quota` 零锁零写入原样放行，行为与单池时代完全一致。
+    # 🔴 先**原子预留**额度，再按预留到的数量投递：把「查额度 → 截断 → 投递」合成一个原子
+    # 操作，消除并发批量触发各自按同一份剩余额度满额投递导致的超发（超发即护栏失效）。
+    # 预留顺序按设计 §3 D4：**学校池先扣（细粒度先扣，与学伴一致）→ 平台池后扣**，平台池
+    # 上限取学校池已给到的量（min 截断）；无校级配置时 `reserve_school_quota` 零锁零写入透传。
     take_school = reserve_school_quota(db, school_id, len(gradeable_ids))
     if take_school <= 0:
         # 竞态兜底：can_grade 通过后、预留前校池被并发占满（或显式上限 0）
         return _reject(_school_pool_exhausted_reason(db, school_id))
 
-    # 平台池预留（上限为学校池已给到的量）。并发导致平台池实给不足时，学校池多扣
-    # 的 (take_school - take) 次**不退还**（S21：宁可少批，不可超发，勿顺手退还）。
+    # 平台池预留（上限为学校池已给到的量）。并发导致平台池实给不足时，学校池多扣的次数
+    # **不退还**（S21：宁可少批，不可超发，勿顺手退还）。
     take = reserve_quota(db, take_school)
     if take <= 0:
-        # 平台池在 `can_grade` 通过后、预留前被并发吃空：必须给准确原因，否则路由层
-        # 拿空 reason 抛 400「无法发起批改」，与真实原因（额度耗尽）不符。
-        # 文案与 `can_grade` 的平台池分支保持一致；学校池已扣份额按 S21 不退还。
+        # 平台池在 `can_grade` 通过后、预留前被并发吃空：必须给准确原因（否则路由层拿空 reason
+        # 抛 400「无法发起批改」，与真实原因不符）。文案与 `can_grade` 的平台池分支保持一致。
         return _reject(
             f"今日调用已达上限（{today_call_count(db)}/{get_ai_daily_limit(db)}）"
         )
     queued = gradeable_ids[:take]
 
-    # 投递前预写 pending：进程重启/重载时，尚未开跑的排队任务若一行痕迹都没有，
-    # 会静默消失且无可兜底；这里先落 pending + provider/model，便于恢复与对账。
+    # 投递前预写 pending：进程重启/重载时，尚未开跑的排队任务若无一行痕迹会静默消失且无可兜底；
+    # 这里先落 pending + provider/model，便于恢复与对账。
     # 🔴 占位即认领：真并发下两个批量请求可能都读到「无 pending」而各自投递同一批，
-    # `_prewrite_pending` 只返回**本次实际认领**的 id（已在 pending 的行被跳过 ⇒ 他人
-    # 已占位），只对认领到的份额派发，消除重复外呼。被他人占位的份额其已预留额度
-    # **按 S21 不退还**（宁可少批，不可重复外呼 —— 勿顺手退还）。
+    # `_prewrite_pending` 只返回**本次实际认领**的 id（他人已占位则跳过），只对认领到的份额派发，
+    # 消除重复外呼。被他人占位的份额其已预留额度**按 S21 不退还** —— 勿顺手退还。
     claimed = _prewrite_pending(db, queued, school_id)
     if len(claimed) < len(queued):
         claimed_set = set(claimed)
@@ -1653,9 +1576,8 @@ def request_grading(
         )
 
     if take > 0 and not claimed:
-        # 并发第二击：额度已预留，但份额全被**他人占位**（占位即认领）。
-        # 必须给出准确原因 —— 否则路由层 `homework_service.ai_grade_*` 会拿空 reason
-        # 抛 400「无法发起批改」，误导教师（真实原因是「其余提交正在批改中」）。
+        # 并发第二击：额度已预留，但份额全被**他人占位**（占位即认领）。必须给出准确原因 ——
+        # 否则 `homework_service.ai_grade_*` 会拿空 reason 抛 400，误导教师。
         # 🔴 已预留的额度**按 S21 不退还**（宁可少批，不可重复外呼）—— 不要顺手退还。
         return _reject("其余提交正在批改中，请稍候")
 
@@ -1672,15 +1594,13 @@ def request_grading(
 def progress_for_submissions(db: Session, submission_ids: list[int]) -> dict:
     """统计一批提交的 AI 批改状态分布（作业维度进度聚合）。
 
-    进度全部**从数据库状态推导**（`ai_grading_results.status`），不依赖任何内存
-    计数器 —— 因此刷新页面、切换标签页后重新查询依然正确，也不会因进程重启丢失。
-
-    用**一次 GROUP BY 聚合**取三种状态计数，不做 N+1，也不把结果行拉回内存统计。
-    🔴 读取走 ``status_counts``（跳过租户过滤）：结果行按全局唯一 ``submission_id``
-    定位，归属异常（``school_id`` 为 NULL/异校）的历史行也必须计入 —— 否则进度会把
-    脏归属行藏成 ``ungraded`` → ``pending=0 → finished=true``（前端停止轮询），而同页
-    列表 ``_ai_status_map``（跳过滤）却显示「已批改」，两套口径
-    （2026-12-05 收敛前 ``progress_for_submissions`` 即漏加 skip 的实证分裂点）。
+    进度全部**从数据库状态推导**（`ai_grading_results.status`），不依赖任何内存计数器 ——
+    因此刷新页面、切标签页后重新查询依然正确，也不会因进程重启丢失。用**一次 GROUP BY 聚合**
+    取三种状态计数，不做 N+1，也不把结果行拉回内存统计。
+    🔴 读取走 ``status_counts``（跳过租户过滤）：结果行按全局唯一 ``submission_id`` 定位，
+    归属异常（``school_id`` 为 NULL/异校）的历史行也必须计入 —— 否则进度会把脏归属行藏成
+    ``ungraded`` → ``finished=true``（前端停止轮询），而同页列表 ``_ai_status_map``
+    （`homework_service`，同样跳过滤）却显示「已批改」，两套口径。
     `submission_ids` 为空时直接返回全 0，不发 SQL。
 
     Args:
@@ -1688,12 +1608,12 @@ def progress_for_submissions(db: Session, submission_ids: list[int]) -> dict:
         submission_ids: 待统计的提交 id 列表。
 
     Returns:
-        ``{total, success, failed, pending, ungraded, done}``：
-        `total` 为提交数；`success` / `failed` / `pending` 为已落库结果行的状态计数；
-        `ungraded` 为尚无结果行的提交数（负数兜 0）；`done` = success + failed。
+        ``{total, success, failed, pending, ungraded, done}``：`total` 为提交数；
+        `success` / `failed` / `pending` 为已落库结果行的状态计数；`ungraded` 为尚无结果行的
+        提交数（负数兜 0）；`done` = success + failed。
     """
     total = len(submission_ids)
-    # 零值骨架提前建好：空列表直接返回它；非空路径只 update 状态计数，避免两份同形 dict
+    # 零值骨架提前建好：空列表直接返回；非空路径只 update 状态计数，避免两份同形 dict
     progress = {
         "total": total,
         "success": 0,

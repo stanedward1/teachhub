@@ -23,15 +23,10 @@ from app.services import auth_service
 
 router = APIRouter(prefix="/api/auth", tags=["认证"])
 
-# 认证接口限流：按客户端 IP 维度限制请求频率。阈值集中配置在 `app/config.py`
-# 的 `AUTH_*_RATE_LIMIT`（默认登录 30/min、注册 30/min、刷新 120/min、登出 60/min），
-# 便于按部署规模调整而无需改代码。
-# ⚠️ 阈值刻意**放得比较宽**：校园网 / 机房 / 企业出口是 NAT 共享 IP，几十上百人从同一
-#    IP 登录会互相挤占配额；阈值过小会让后登录的人无辜收到 429「操作过于频繁」。
-#    防爆破的主力是**账号维度**的失败锁定（失败次数达 `MAX_FAILED_ATTEMPTS` 锁定
-#    `LOCK_DURATION_MINUTES` 分钟，常量见 `app/services/auth_service.py`，注释不写死
-#    数字以免阈值调整后漂移），IP 限流只兜底
-#    「同一出口高频轮询 / 分布式 IP 撞同一个账号」的场景。
+# 认证接口限流：按客户端 IP 维度限制请求频率。阈值集中配置在 `app/config.py` 的
+# `AUTH_*_RATE_LIMIT`（缺省登录/注册 30/min、刷新 120/min、登出 60/min）；
+# 为什么刻意放宽（NAT 共享 IP）与「防爆破主力是账号维度失败锁定」见那里的同一套口径，
+# 改动阈值只改 config.py，勿在此另写一份。
 # 注意：limiter 实例在本模块下方创建（`limiter = Limiter(key_func=_client_key)`），
 # main.py 通过 `app.state.limiter = auth.limiter` 复用这里的实例
 # （slowapi 要求所有路由共享同一个 Limiter 实例才能正确累计计数）。

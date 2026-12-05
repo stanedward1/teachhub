@@ -145,7 +145,7 @@ const { items, page, pageSize, total, loading, error, load, reload } = useCrudLi
 )
 watch(keyword, reload)
 
-// 操作类型 -> 中文（覆盖后端全部 64 种操作）
+// 操作类型 -> 中文（仅常用项；未映射的直接显示后端 action 原文，见 actionText。下拉列表本身来自 adminApi.auditLogActions()，不依赖本表覆盖全）
 const ACTION_CN = {
   // 账号
   create_user: '创建账号',

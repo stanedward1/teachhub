@@ -123,8 +123,8 @@ def _release_inflight(assignment_id: int) -> None:
 
 
 # ---------------- 提示词 ----------------
-# 系统提示计入 `AI_MAX_INPUT_CHARS`，所以写得紧一点：只保留「不许编数字 / 不许罗列逐生
-# 分数 / 不许编造姓名」这三条真正影响可用性的约束。
+# 系统提示计入 `AI_MAX_INPUT_CHARS`，所以写得紧一点：只保留「不许编数字 / 不许罗列逐生分数 /
+# 不许编造姓名」这三条真正影响可用性的约束。
 _SYSTEM_PROMPT = """你是中等职业学校计算机专业的教师教学分析助手。教师会给你一份某个班级某次任务的
 数据摘要：任务信息、由系统统计好的班级数据，以及部分学生的分数与 AI 评语摘要。
 请据此产出这份任务的**班级层面综合评价**，帮助教师看清整体情况、共性问题与下一步教学动作。
@@ -534,13 +534,11 @@ def _run_analysis(
 
     # 🔴 外呼前结束只读事务，把连接还回池（RBT-67）：`reserve_*` 内部 commit 过，但之后
     # `_load_ai_results` / `get_ai_max_tokens` 又开了一段隐式事务并**一直攥着** 1 条连接；
-    # `_call_model` 最长 2×AI_ANALYSIS_TIMEOUT（60s×2），这段窗口里 Session 处于
-    # idle-in-transaction。池上限 `pool_size=10 + max_overflow=20` ⇒ 并发 30 个分析请求
-    # 就能吃满整池，其余接口全部排队等连接（`SLOW SQL` 只统计语句执行时间，看不见这种
-    # 「闲在事务里」的占用）。
-    # 位置很关键：必须**在所有取数与文本组装之后**（上面 `_head_block` 读的是 `assignment`
-    # 的 ORM 属性，rollback 会过期它并触发一次补查，等于重新占住连接），且 `max_tokens`
-    # 已提前取出；此后到外呼返回之间不再访问任何 ORM 对象。
+    # `_call_model` 最长 2×AI_ANALYSIS_TIMEOUT（60s×2），该窗口内 Session 处于
+    # idle-in-transaction。池上限 `pool_size=10 + max_overflow=20` ⇒ 并发 30 个分析请求就能
+    # 吃满整池（`SLOW SQL` 只统计语句执行时间，看不见这种「闲在事务里」的占用）。
+    # 位置很关键：必须**在所有取数与文本组装之后**（`_head_block` 读的 `assignment` ORM 属性
+    # 会被 rollback 过期并触发补查、重新占住连接），且 `max_tokens` 已提前取出。
     db.rollback()
 
     try:
@@ -623,9 +621,8 @@ def analyze_assignment(db: Session, assignment_id: int, user: User) -> dict:
     school_id = assignment.school_id if assignment is not None else None
     title = distribution.get("assignment_title") or (assignment.title if assignment else "")
 
-    # 凭证先行：文案面向教师（谁该去找管理员），与 `can_grade` 的原因串互补而不冲突。
-    # 取到后存成局部变量复用到底：第二次 `active_credential(db)` 既多一次查询，也留了
-    # 「两次调用之间凭证被停用 ⇒ 把 None 传给 `_call_model`」的窗口。
+    # 凭证先行：文案面向教师（谁该去找管理员），与 `can_grade` 的原因串互补而不冲突。取到后
+    # 存成局部变量复用到底：再查一次既多一次查询，也留了「两次之间凭证被停用」的窗口。
     cred = active_credential(db)
     if cred is None:
         raise HTTPException(status_code=400, detail="AI 服务未配置，请联系管理员")

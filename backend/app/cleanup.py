@@ -139,10 +139,9 @@ def purge_student_data(db: Session, student_id: int) -> None:
 def purge_user_data(db: Session, user_id: int) -> None:
     """级联删除某账号（users）关联的全部引用数据（不 commit，由调用方统一提交）。
 
-    问题背景：SQLite 默认不启用外键，删除账号时若只删 users 一行，
-    残留在其他表的 user_id / teacher_id / created_by / changed_by / selected_by
-    引用会成为孤儿数据；而 MySQL（InnoDB）默认强制外键约束，会直接拒绝删除
-    并抛错（导致 DELETE /api/admin/users/{id} 返回 500）。
+    问题背景：孤儿数据为何必须级联清理，见模块 docstring。MySQL（InnoDB）默认强制
+    外键约束（RESTRICT）：漏删任何一条引用都会让 `DELETE /api/admin/users/{id}` 直接
+    抛错 → 500，这也是下方「叶子 → 根」删除顺序的依据。
 
     因此删除账号前必须显式处理所有指向该 users.id 的引用，按**目标性质**分两组
     （对应模块级 `_LINK_ONLY_MODELS` / `_PURGE_MODELS`）：

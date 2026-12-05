@@ -361,11 +361,9 @@
 /**
  * 组卷页（新建 / 编辑）。
  *
- * 发布后题目锁定（`locked`）：改题会让历史 `quiz_answers` 指向另一道题，
- * 判分与统计全部失真且无法自动修复。后端也会 409，这里是前置提示。
- *
- * 多选题答案在界面上是数组（`answerList`），提交前拼成升序字母串 `"ACD"` ——
- * 与后端归一化口径一致（学生点选顺序不影响判分）。
+ * 发布后题目锁定（`locked`）：改题会让历史 `quiz_answers` 指向另一道题，判分与统计全部失真且无法自动
+ * 修复（后端也会 409，这里是前置提示）。多选题答案在界面上是数组（`answerList`），提交前拼成升序字母串
+ * `"ACD"` —— 与后端归一化口径一致（学生点选顺序不影响判分）。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -480,8 +478,7 @@ async function loadQuiz() {
     })
     questions.value = (data.questions || []).map(toEditable)
     if (form.class_id && !classes.value.some((c) => c.id === form.class_id)) {
-      // 编辑一张已毕业班级的卷：下拉里没有它，补一条只读项，否则下拉显示为空、
-      // 看起来像「班级丢了」
+      // 编辑一张已毕业班级的卷：下拉里没有它，补一条只读项，否则下拉显示为空、看起来像「班级丢了」
       classes.value.push({ id: form.class_id, name: data.class_name || '（原班级）' })
     }
   } catch (e) {
@@ -616,11 +613,9 @@ function collectPayload() {
 }
 
 /**
- * 日期 → `YYYY-MM-DDTHH:mm:ss`（后端按 `datetime.fromisoformat` 解析）。
- *
- * 不能直接传 Date 对象：axios 会把它序列化成 ISO 的 `...Z`（UTC），后端去掉 tzinfo 后
- * 会整体偏移 8 小时 —— 老师设「15:00 开始」变成「07:00 开始」。
- * 这里用本地时间手工拼，不带时区后缀。
+ * 日期 → `YYYY-MM-DDTHH:mm:ss`（后端按 `datetime.fromisoformat` 解析）。不能直接传 Date 对象：axios 会把
+ * 它序列化成 ISO 的 `...Z`（UTC），后端去掉 tzinfo 后会整体偏移 8 小时 —— 老师设「15:00 开始」变成
+ * 「07:00 开始」。这里用本地时间手工拼，不带时区后缀。
  */
 function fmtDate(d) {
   if (!d) return null
@@ -727,8 +722,8 @@ async function startAiGenerate() {
   try {
     const fd = new FormData()
     fd.append('file', aiDialog.file.raw)
-    // difficulty 恒传（balanced 即后端缺省口径，行为与旧版一致）；
-    // type_mix 仅在开关开启且至少一个数量 > 0 时拼串，开关关 ⇒ 请求与旧版完全同形
+    // difficulty 恒传（balanced 即后端缺省口径）；type_mix 仅在开关开启且至少一个数量 > 0 时拼串，
+    // 开关关时请求只带 difficulty
     const extra = { difficulty: aiDialog.difficulty }
     if (aiDialog.useTypeMix && aiTypeMixSum.value > 0) {
       extra.type_mix = Object.entries(aiDialog.typeMix)

@@ -316,20 +316,17 @@ def create_user(db: Session, payload: dict, user: User) -> dict:
         # 跨校班级会被租户过滤挡成 None ⇒ 400，避免学生建到他校班级下
         if db.get(Classroom, raw_class_id) is None:
             raise HTTPException(status_code=400, detail="所选班级不存在")
-    # 多租户：用户名唯一性按角色分叉，与数据库约束 uq_user_scope_username
-    # （users.username_scope + username）保持同一口径。这里只是「先查后插」的友好提示，
-    # 真正的唯一性保证在**数据库层** —— 并发提交时本校验可能双双通过，届时由约束兜底
-    # （main.py 的 IntegrityError handler 会转成 409 中文提示）。
-    # - 学生账号 username=姓名，允许跨班重名，仅约束「同校同班不重复」；
+    # 多租户：用户名唯一性按角色分叉，与数据库约束 uq_user_scope_username（username_scope +
+    # username）同一口径。这里只是「先查后插」的友好提示，真正的保证在**数据库层** —— 并发
+    # 双双通过时由约束兜底（main.py 的 IntegrityError handler 转 409 中文提示）。
+    # - 学生 username=姓名，允许跨班重名，仅约束「同校同班不重复」；
     # - 教师/学校管理员 username=登录名，约束「同校不重复」。
     target_school_id = raw_school_id or user.school_id
-    # 🔴 归属兜底（跨租户漏洞修复）：平台超管的 `school_id` 为 None，本接口又允许其通过
-    # 「账号管理」创建 teacher/school_admin/student —— 若请求体也未指定学校，新建账号会落
-    # `school_id=NULL` 的作用域（teacher/school_admin 甚至与超管争同一个 `platform` 作用域）。
-    # 而租户中间件对 `school_id=None` 的上下文**既不注入查询过滤、也不回填 school_id**，
-    # 该账号登录后 JWT 的 school_id 即为 None ⇒ 可跨校读写全平台数据。
-    # 因此当目标角色是租户内角色（本接口的角色白名单恒为这三者）而解析出的学校为空时，
-    # 直接拒绝，要求显式指定学校。
+    # 🔴 归属兜底（跨租户漏洞修复）：平台超管的 `school_id` 为 None，本接口又允许其创建
+    # teacher/school_admin/student —— 若请求体也未指定学校，账号会落 `school_id=NULL` 的作用域
+    # （teacher/school_admin 甚至与超管争同一个 `platform` 作用域）。而租户中间件对
+    # `school_id=None` 的上下文**既不注入过滤、也不回填 school_id**，该账号登录后 JWT 的
+    # school_id 即为 None ⇒ 可跨校读写全平台数据。故目标角色是租户内角色而学校为空时直接拒绝。
     if target_school_id is None:
         raise HTTPException(status_code=400, detail="请指定账号所属学校")
     if role == "student":
@@ -393,24 +390,20 @@ def create_user(db: Session, payload: dict, user: User) -> dict:
 
 def update_user(db: Session, user_id: int, payload: dict, user: User) -> dict:
     u = get_or_404(db, User, user_id, detail="用户不存在")
-    # 教师改其他教师/管理员的「姓名 / 角色 / 班级归属」的约束由**路由层**统一执行：
-    # `routers/admin.py` 的 `admin_dep = require_school_admin`（仅 school_admin /
-    # super_admin 可进入），教师根本到不了本函数。原先这里还有一段
-    # `user.role == "teacher"` 的分支，条件恒为 False（死代码，见 docs/CHANGELOG.md），
-    # 已于 2026-09-21 移除，避免后来人误以为防护落在这一层。
-    # 角色 / 班级归属变更后，按 create_user 的同口径重新校验用户名唯一性，
-    # 避免把学生改成教师后冒出两个「同校同名教师」账号。
+    # 教师改其他教师/管理员的「姓名 / 角色 / 班级归属」由**路由层**统一拦截：
+    # `routers/admin.py` 的 `admin_dep = require_school_admin`，教师根本到不了本函数 ——
+    # 别以为防护落在这一层（原 `user.role == "teacher"` 分支恒为 False，已移除）。
+    # 角色 / 班级归属变更后，按 create_user 同口径重新校验用户名唯一性，避免把学生改成教师
+    # 后冒出两个「同校同名教师」账号。
     if ("role" in payload and payload["role"] is not None) or (
         "class_id" in payload and payload["class_id"] is not None
     ):
         eff_role = payload["role"] if payload.get("role") is not None else u.role
         eff_class_id = payload["class_id"] if payload.get("class_id") is not None else u.class_id
-        # 🔴 预检口径必须与数据库唯一索引 uq_user_scope_username **完全一致**：
-        # 直接比较目标 `username_scope`（`compute_username_scope` 按角色分叉 —— 学生
-        # `stu:<school>:<class>`、教师/校管 `staff:<school>`、超管 `platform`）。
-        # 旧写法对非学生分支只过滤 `(school_id, username)` 而未排除学生，于是「把学生改成
-        # 教师」时，若同校他班恰好有同名学生就会被误报 400；而学生与教师的作用域天然不同，
-        # 用 scope 比较即可精确区分，且与唯一索引同源、无需再手工拼 role/class 条件。
+        # 🔴 预检口径必须与唯一索引 uq_user_scope_username **完全一致**：直接比较目标
+        # `username_scope`（`compute_username_scope` 按角色分叉 —— 学生 `stu:<school>:<class>`、
+        # 教师/校管 `staff:<school>`、超管 `platform`）。只过滤 `(school_id, username)` 不排除学生，
+        # 会把「同校他班有同名学生的教师改名」误报 400；用 scope 比较即可精确区分、与索引同源。
         target_scope = compute_username_scope(eff_role, u.school_id, eff_class_id)
         if db.query(User).filter(
             User.username_scope == target_scope,
@@ -427,27 +420,22 @@ def update_user(db: Session, user_id: int, payload: dict, user: User) -> dict:
                 ),
             )
 
-    # 🔴 角色白名单：与 `create_user` 保持同一口径。
-    # 少了这一步，学校管理员只要 `PUT /api/admin/users/{自己的id}` 传
-    # `{"role": "super_admin"}` 就能**自提权为平台超管** —— 而超管的 school_id 为 NULL，
-    # 会直接绕过 `tenant.py` 的全部租户过滤（读写全平台数据），是最高危的越权。
-    # 口径：学校管理员只能设教师/学生，只有平台超管能设学校管理员；
-    # 任何角色都**不能**经本接口产生 super_admin（创建超管只能走种子/运维脚本）。
+    # 🔴 角色白名单：与 `create_user` 同一口径。少了这一步，学校管理员只要
+    # `PUT /api/admin/users/{自己的id}` 传 `{"role": "super_admin"}` 就能**自提权为平台超管**
+    # —— 超管 school_id 为 NULL，会绕过 `tenant.py` 的全部租户过滤，是最高危的越权。
+    # 口径：学校管理员只能设教师/学生，只有平台超管能设学校管理员；任何角色都**不能**经本接口
+    # 产生 super_admin（创建超管只能走种子 / 运维脚本）。
     new_role = payload.get("role")
-    # 🔴 判据必须是「目标值 vs 当前值」而非「请求体里有没有该键」：
-    # 前端编辑弹窗对**整行原样提交**（`Users.vue` 的 `adminApi.updateUser(id, form)`，
-    # `v-model="form.role"` 恒带 `role`），若只看「键是否存在」，学校管理员哪怕只改同事
-    # （或自己）的电话，也会被误判为「试图设置 school_admin」而**恒 403**。
-    # 改为仅在**角色真的发生变化**时才做白名单与提权校验；`u` 是库中当前行。
+    # 🔴 判据必须是「目标值 vs 当前值」而非「请求体里有没有该键」：前端编辑弹窗对**整行原样
+    # 提交**（`Users.vue` 的 `v-model="form.role"` 恒带 `role`），若只看「键是否存在」，学校管理员
+    # 哪怕只改同事的电话也会被误判为「试图设置 school_admin」而**恒 403**。`u` 是库中当前行。
     if new_role is not None and new_role != u.role:
         if new_role not in ("teacher", "school_admin", "student"):
             raise HTTPException(status_code=400, detail="角色不合法")
-        # 🔴 禁止把平台超管**降级**（目标行是超管 + 角色要变）。
-        # 超管的 `school_id` 恒为 NULL，而本接口的字段白名单是 `name/phone/role/class_id`
-        # —— **不含 `school_id`** ⇒ 降级后会造出「role=school_admin/teacher + school_id=NULL」
-        # 的账号：租户中间件对 `school_id is None` 既不注入过滤也不回填，
-        # 该账号随即变成**跨校读写全平台**，还会因 `compute_username_scope` 落
-        # `PLATFORM_SCOPE` 而与超管抢用户名命名空间（与 create_user 的归属兜底同源）。
+        # 🔴 禁止把平台超管**降级**：超管的 `school_id` 恒为 NULL，而本接口字段白名单是
+        # `name/phone/role/class_id`（**不含 `school_id`**）⇒ 降级后会造出「role=school_admin
+        # + school_id=NULL」的账号，租户中间件对 None 既不注入过滤也不回填 ⇒ **跨校读写全平台**，
+        # 还会因 `compute_username_scope` 落 `PLATFORM_SCOPE` 而与超管抢用户名命名空间。
         # 超管账号的增删改一律只走种子 / 运维脚本；`delete_user` 另有「至少留一个超管」守卫。
         if u.role == "super_admin":
             raise HTTPException(status_code=403, detail="平台超管账号的角色不可修改")
@@ -473,10 +461,8 @@ def update_user(db: Session, user_id: int, payload: dict, user: User) -> dict:
 
 def reset_password(db: Session, user_id: int, payload: dict, user: User) -> dict:
     u = get_or_404(db, User, user_id, detail="用户不存在")
-    # 注：原有一段「教师不能重置其他教师/管理员密码」的判断，但本函数只被
-    # `routers/admin.py` 的 `admin_dep = require_school_admin`（仅 school_admin /
-    # super_admin 可进入）调用，`user.role == "teacher"` 恒为 False（死代码，见
-    # docs/CHANGELOG.md），已于 2026-09-21 移除。教师拦截点统一在路由依赖层。
+    # 教师拦截点在路由依赖层（`routers/admin.py` 的 `admin_dep = require_school_admin`），
+    # 本函数内不再重复判断 `user.role == "teacher"`。
     # 入参类型归一化：非字符串密码（如 {"password": 123456}）会让 validate_password_strength
     # 的 `len()` 抛 TypeError ⇒ 500。缺省/空值仍回落默认密码 "123456"（原语义不变）。
     raw_pwd = payload.get("password")
@@ -508,12 +494,11 @@ def delete_user(db: Session, user_id: int, user: User) -> dict:
     if is_platform_admin(u) and db.query(User).filter(User.role == "super_admin").count() <= 1:
         raise HTTPException(status_code=400, detail="至少保留一个平台超管账号")
 
-    # 删除学生账号时，级联清理对应的学生档案及其业务数据，避免孤儿数据导致后续接口异常。
+    # 删除学生账号时级联清理对应档案及其业务数据，避免孤儿数据导致后续接口异常。
     #
     # 🔴 定位档案的优先级（审计 RBT-57）：**硬外键优先，软匹配仅在唯一命中时才敢动**。
-    # `users.student_id` 是「账号 → 档案」唯一锚点，不受学生改名 / 同班同名影响；
-    # 旧实现只用 `class_id + name` 软匹配并 `.first()`，同班同名时会「删 A 的账号、
-    # 顺手把 B 的档案（及作业/成绩/考勤）不可逆 purge 掉」。
+    # `users.student_id` 是「账号 → 档案」唯一锚点，不受改名 / 同班同名影响；只用
+    # `class_id + name` 软匹配并 `.first()` 会「删 A 的账号、顺手把 B 的档案不可逆 purge 掉」。
     if u.role == "student":
         stu = None
         if u.student_id is not None:
@@ -547,11 +532,10 @@ def delete_user(db: Session, user_id: int, user: User) -> dict:
                     len(candidates),
                     u.name,
                 )
-        # 🔴 跨校护栏（defense-in-depth）：硬外键优先意味着**不再按 `class_id` 过滤**，
-        # 若 `users.student_id` 被脏数据指向**外校**档案，本校管理员删账号就会 purge 到
-        # 外校学生的作业/成绩/考勤。当前不可被利用 —— `student_id` 没有任何写入入口
-        # （`update_user` 的字段白名单只有 name / phone / role / class_id），但这道校验
-        # 让「将来某个新接口写了 student_id」不会静默升级成跨租户数据删除。
+        # 🔴 跨校护栏（defense-in-depth）：硬外键优先意味着**不再按 `class_id` 过滤**，若
+        # `users.student_id` 被脏数据指向**外校**档案，本校管理员删账号就会 purge 到外校学生数据。
+        # 当前不可被利用（`student_id` 没有写入入口），但这道校验让「将来某个新接口写了
+        # student_id」不会静默升级成跨租户数据删除。
         # ⚠️ 刻意**不抛 4xx**：账号该删还是要删，只是不动档案（跳过即可，别把删除变成 500/403）。
         if stu is not None and u.school_id is not None and stu.school_id != u.school_id:
             logger.warning(
@@ -627,16 +611,14 @@ def set_setting(db: Session, key: str, payload: dict, user: User) -> dict:
             status_code=400,
             detail="本页维护各校的校内设置，平台级配置请前往「平台设置」修改",
         )
-    # 🔴 D1 防线（docs/DESIGN-AI校级能力.md §3 D1）：`school_` 前缀 key（校级 AI
-    # 能力等平台管理员维护的配置）禁止经校内设置通道写入 —— 否则校内管理员持有效
-    # JWT 即可直改本校 AI 开关与额度，绕过「超管专用端点」的需求约束（权限旁路）。
-    # 豁免既有 legacy key `school_name`（早于本防线存在、校内设置页的核心字段，
-    # seed.py:596；全库其余 school 级 key 均不带 school_ 前缀），其余 school 级
-    # key（grade/semester/max_upload_size）本就不以 school_ 开头，读写不受影响。
-    # 🔴 key 规范化（QA 加固）：先 strip 前后空白 —— 前导/尾随空格变体（如
-    # " school_ai_x"）是读者按规范 key 永远查不到的垃圾行；黑名单前缀判定改用
-    # 小写化比对，堵 `SCHOOL_AI_*` 大写变体。豁免仅限 strip 后**精确等于**
-    # `school_name`（"School_Name" 等变体同样 400 —— 那是读侧精确匹配不到的垃圾行）。
+    # 🔴 D1 防线（docs/DESIGN-AI校级能力.md §3 D1）：`school_` 前缀 key（校级 AI 能力等平台
+    # 管理员维护的配置）禁止经校内设置通道写入 —— 否则校内管理员持有效 JWT 即可直改本校 AI
+    # 开关与额度，绕过「超管专用端点」的约束（权限旁路）。
+    # 豁免 legacy key `school_name`（早于本防线、校内设置页的核心字段，由 `seed.py::seed_all`
+    # 写入），其余 school 级 key（grade/semester/max_upload_size）本就不以 school_ 开头。
+    # 🔴 key 规范化（QA 加固）：先 strip 前后空白 —— 前导/尾随空格变体（如 " school_ai_x"）
+    # 是读侧按规范 key 永远查不到的垃圾行；黑名单前缀判定改小写化比对，堵 `SCHOOL_AI_*` 大写
+    # 变体。豁免仅限 strip 后**精确等于** `school_name`（"School_Name" 变体同样 400）。
     key = key.strip()
     lowered = key.lower()
     if lowered.startswith("school_") and key != "school_name":
@@ -850,10 +832,9 @@ def _dashboard_count(db: Session, model, id_col=None, ids=None) -> int:
 
 
 def _dashboard_tenant_count(db: Session, user: User, model) -> int:
-    # 租户隔离（原实现为全表 count，学校管理员会看到全平台数量，属跨校串数）：
-    # - 资源 / 试卷**没有班级归属维度**（模型上只有 school_id），是校级/平台级资产库，
-    #   因此按 school_id 过滤；平台超管 school_id 为空 → 统计全平台。
-    # - 其余计数一律按 `class_ids` / `student_ids` 收敛，口径统一。
+    # 租户隔离（原实现全表 count，学校管理员会看到全平台数量）：资源 / 试卷**没有班级归属
+    # 维度**（模型上只有 school_id），是校级/平台级资产库，按 school_id 过滤（超管为空 → 全平台）；
+    # 其余计数一律按 `class_ids` / `student_ids` 收敛，口径统一。
     q = db.query(model)
     if user.school_id is not None:
         q = q.filter(model.school_id == user.school_id)
@@ -862,12 +843,10 @@ def _dashboard_tenant_count(db: Session, user: User, model) -> int:
 
 def _dashboard_counts(db: Session, user: User, class_ids: list, student_ids: list) -> dict:
     """顶部数字卡片（学生/班级/作业/提交/资源/试卷/请假/沟通/今日请假）。"""
-    # 🔴 「作业任务」原先也走 `_tenant_count(Assignment)`，于是教师看到的是**全校**作业数
-    # 而他同屏的「学生总数 / 提交总数 / 请假记录」都是**本班**口径 —— 一张看板两套口径，
-    # 既误导教师（把全校数当成自己的工作量），又让教师间接得知全校规模。
-    # `Assignment` 有 `class_id`（非空），因此改为按班级收敛，与同屏其余卡片一致：
-    # 教师只看自己带的班，管理员看本校（超管看全部）的**在籍**班级 —— 与看板
-    # 「排除毕业班级」的既有原则统一（副作用：毕业班级的作业不再计入，属修正）。
+    # 🔴 「作业任务」按班级收敛（原先走 `_tenant_count(Assignment)`，教师看到**全校**作业数，
+    # 而同屏「学生总数 / 提交总数 / 请假记录」都是**本班**口径 —— 一张看板两套口径）。
+    # `Assignment` 有 `class_id`（非空）：教师只看自己带的班，管理员看本校（超管看全部）的
+    # **在籍**班级，与看板「排除毕业班级」原则统一（副作用：毕业班级作业不再计入，属修正）。
     assignment_count = _dashboard_count(db, Assignment, Assignment.class_id, class_ids)
     resource_count = _dashboard_tenant_count(db, user, Resource)
     exam_count = _dashboard_tenant_count(db, user, Exam)
@@ -876,10 +855,9 @@ def _dashboard_counts(db: Session, user: User, class_ids: list, student_ids: lis
     comm_count = _dashboard_count(db, Communication, Communication.student_id, student_ids)
 
     # ⚠️ 「今天」的边界必须交给**数据库**计算：`Leave.created_at` 由 `server_default=func.now()`
-    # 生成（SQLite 为 UTC、MySQL 为库本地时区），而 Python 的 `datetime.now()` 取的是
-    # **进程本地日期**。两者时区基准不一致时（如 SQLite 下凌晨 CST），
-    # `created_at >= 本地今日零点` 会把当天记录全部漏掉 —— 与 ai_grading.today_call_count
-    # 修过的是同一个坑（docs/DEVELOPMENT.md §3.4：与 created_at 比时间必须用数据库时钟）。
+    # 生成（SQLite 为 UTC、MySQL 为库本地时区），Python `datetime.now()` 取的是**进程本地日期** ——
+    # 基准不一致时 `created_at >= 本地今日零点` 会把当天记录全部漏掉（与 ai_grading.today_call_count
+    # 同一个坑；docs/DEVELOPMENT.md §3.4：与 created_at 比时间必须用数据库时钟）。
     today_leaves = (
         db.query(Leave)
         .filter(

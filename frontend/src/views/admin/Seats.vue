@@ -56,21 +56,17 @@ const loading = ref(false)
 const saving = ref(false)
 
 /**
- * 「最后一次请求胜出」序号（与 `composables/useCrudList.js` 同款）。
- *
- * 切换班级会连发两次请求（先读已保存布局、再读学生名单），而 `api/request.js` 的
- * 并发去重 key 里含 url/params，两个班级的请求互不取消。没有序号保护时，
- * 先切 A（慢）、再切 B，A 的名单会最后落到 `seats` 上；此时点「保存布局」就是把
+ * 「最后一次请求胜出」序号（与 `composables/useCrudList.js` 同款）。切换班级会连发两次请求（先读已保存
+ * 布局、再读学生名单），而 `api/request.js` 的并发去重 key 含 url/params，两个班级的请求互不取消；
+ * 没有序号保护时，先切 A（慢）、再切 B，A 的名单会最后落到 `seats` 上 —— 此时点「保存布局」就是把
  * **B 班的 class_id 配上 A 班的学生**写库，直接覆盖掉 B 班已保存的座位表（RBT-101）。
  */
 let loadSeq = 0
 
 /**
- * 当前 `seats` 是从哪个班级加载出来的（`null` = 名单未就绪）。
- *
- * 与 `loadSeq` 互补：序号保证只有最新一次请求能写 `seats`，本字段在**保存前**再比对一次
- * 「这批名单是否还是当前班级的」—— 双保险，避免以后新增加载路径漏掉序号守卫时
- * 又把 A 班名单按 B 班写库（座位表被覆盖后无法从接口恢复）。
+ * 当前 `seats` 是从哪个班级加载出来的（`null` = 名单未就绪）。与 `loadSeq` 互补：序号保证只有最新一次
+ * 请求能写 `seats`，本字段在**保存前**再比对一次「这批名单是否还是当前班级的」—— 双保险，避免以后新增
+ * 加载路径漏掉序号守卫时又把 A 班名单按 B 班写库（座位表被覆盖后无法从接口恢复）。
  */
 const seatsClassId = ref(null)
 
@@ -176,9 +172,8 @@ async function save() {
     return ElMessage.warning('请先选择班级')
   }
   if (saving.value) return
-  // 名单必须来自当前班级：切班请求还没回来时保存，会把上一个班的名单按当前 class_id
-  // 写库，覆盖掉当前班已保存的座位表且不可恢复（RBT-101；后端 seats_service 亦已加
-  // 学生归属校验，这里是第一道拦截，让用户看到「请稍候」而不是一个 400）
+  // 名单必须来自当前班级：切班请求未回时保存会把上一班名单按当前 class_id 写库，覆盖当前班座位表且不可恢复
+  // （RBT-101；后端 seats_service 亦已加学生归属校验，这里是第一道拦截，让用户看到「请稍候」而不是 400）
   if (seatsClassId.value !== classId.value) {
     return ElMessage.warning('班级名单还在加载，请稍候再保存')
   }

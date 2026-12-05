@@ -100,8 +100,8 @@
             max-height="300"
             style="width: 100%"
           >
-            <!-- 姓名可点击（仅已提交学生）：跳转该生「任务完成情况」详情页；
-                 未交学生无提交记录（无 submission_id），姓名保持纯文本不可点 -->
+            <!-- 姓名可点击（仅已提交学生）：跳转该生「任务完成情况」详情页；未交学生无提交记录
+                 （无 submission_id），姓名保持纯文本不可点 -->
             <el-table-column label="姓名" min-width="120">
               <template #default="{ row }">
                 <el-button
@@ -173,26 +173,18 @@ import { homeworkApi } from '../api'
 import Markdown from './Markdown.vue'
 
 /**
- * ScoreDistributionDialog — 作业「分数段分布」公共弹窗（列表页 / 审阅页共用）。
+ * ScoreDistributionDialog — 作业「分数段分布」公共弹窗（列表页 / 审阅页共用）。打开（或 assignmentId
+ * 变化）时按 id 拉取 `score-distribution`；分类切换**纯前端筛选**、不重新请求（单作业学生量通常 ≤ 百级）。
  *
- * 能力：汇总（应提交 / 已提交 / 未评分 / 未交）+ 分类筛选（全部 / 五段 / 未评分 / 未交）
- * + 双评分明细（教师评分 / AI 评分，缺失单元格显示灰「—」，不做整列隐藏）+ 未交单列分区
- * + **AI 综合分析**（一次调用给出班级层面的总体情况 / 亮点 / 共性问题 / 教学建议）。
+ * 为什么「AI 综合分析」要二次确认：它和 AI 批改**共用同一个成本池**，一次点击就是 1~2 次真实外呼费用
+ * （输出被截断时后端会重试一次并补记额度）。误点即花钱，故首次分析、重新分析都要确认（文案区分，
+ * 避免用户以为「重新分析」是免费的本地重算）；零提交时按钮直接禁用 —— 后端也会 400 短路。
  *
- * 数据自持：弹窗打开（或 assignmentId 变化）时按 id 拉取 `score-distribution`，
- * 分类切换**纯前端筛选**、不重新请求（单作业学生量通常 ≤ 百级）。
+ * 为什么关闭弹窗/切换任务就清空分析：结果绑定了具体任务与生成时刻，若残留，下一次打开别的任务时会
+ * 看到上一个任务的结论，比「没有结果」危险得多。
  *
- * 为什么「AI 综合分析」要二次确认：它和 AI 批改**共用同一个成本池**，一次点击就是
- * 1~2 次真实外呼费用（模型输出被截断时后端会重试一次并补记额度）。误点即花钱，所以
- * 首次分析、重新分析都要确认（文案区分，避免用户以为「重新分析」是免费的本地重算）。
- * 零提交时按钮直接禁用 —— 后端也会 400 短路，前端提前挡住只是少一次无意义的往返。
- *
- * 为什么关闭弹窗/切换任务就清空分析：分析结果绑定了具体任务与生成时刻，若残留，下一次
- * 打开别的任务时会看到上一个任务的结论，比「没有结果」危险得多。
- *
- * 明细表「姓名」可点击（仅已提交学生）→ 跳转该生提交详情页
- * （`/admin/homework/{assignmentId}/submissions/{submissionId}`，即「任务完成情况」）；
- * 未交学生无提交记录（submission_id 为 null），姓名保持纯文本不可点。
+ * 明细表「姓名」可点击（仅已提交学生）→ `/admin/homework/{assignmentId}/submissions/{submissionId}`
+ * （即「任务完成情况」）；未交学生无提交记录（submission_id 为 null），姓名保持纯文本不可点。
  *
  * @prop {Boolean}        modelValue      弹窗显隐（v-model）
  * @prop {Number|String}  assignmentId    目标任务 id（打开 / 变化时触发加载）
@@ -226,13 +218,10 @@ const error = ref(false)
 /** 当前 `distribution` 属于哪个任务（用于切任务时先清空，避免新标题下继续显示旧明细） */
 const loadedFor = ref(null)
 /**
- * 「最后一次请求胜出」序号（与 `composables/useCrudList.js` 同款）。
- *
- * `api/request.js` 的并发去重 key 里含 url/params ⇒「作业 A 的分布」与「作业 B 的分布」
- * 是两个 key、互不取消。没有序号保护时，先打开 A（慢）、再切到 B，A 的响应会最后落到
- * `distribution` 上：弹窗标题是 B，明细却是 A 的学生，点姓名还会用 B 的 assignmentId
- * 拼上 A 的 submission_id 跳转（RBT-101）。同一文件里 `runAnalysis` 早有目标 id 校对，
- * `load` 原先没有，属口径不一致。
+ * 「最后一次请求胜出」序号（与 `composables/useCrudList.js` 同款）。`api/request.js` 的并发去重 key 含
+ * url/params ⇒「作业 A 的分布」与「作业 B 的分布」是两个 key、互不取消；没有序号保护时，先打开 A（慢）、
+ * 再切到 B，A 的响应会最后落到 `distribution` 上：弹窗标题是 B，明细却是 A 的学生，点姓名还会用 B 的
+ * assignmentId 拼上 A 的 submission_id 跳转（RBT-101）。同文件 `runAnalysis` 早有目标 id 校对，`load` 原先没有。
  */
 let loadSeq = 0
 /** AI 综合分析结果（null = 本次打开还没生成过；关闭弹窗/切换任务时清空） */
@@ -247,10 +236,7 @@ function hasScore(v) {
   return v !== null && v !== undefined
 }
 
-/**
- * 跳转该生「任务完成情况」提交详情页。
- * 仅已提交学生有 submission_id；未交学生（null）不可跳转，直接忽略。
- */
+/** 跳转该生「任务完成情况」提交详情页。仅已提交学生有 submission_id；未交学生（null）不可跳转，直接忽略。 */
 function goDetail(row) {
   if (!row?.submission_id || !props.assignmentId) return
   visible.value = false // 关闭弹窗，避免返回时残留
@@ -340,11 +326,10 @@ const analysisHint = computed(() =>
 /**
  * 触发 AI 综合分析（后端一次调用给出班级层面评价）。
  *
- * 必须先二次确认再发请求：额度是真金白银，取消时**一个请求都不发**。
- * 文案写「1~2 次」不是保守说法：模型输出被截断时后端会自动重试一次并补记额度
- * （见 `ai_grading._call_model` 的 `_record_extra_grade_call`），所以一次点击最多扣 2 次。
- * 结果按「发起时的 assignmentId」校对后才落盘 —— 请求期间的切换任务不能让旧结果
- * 显示在新任务下。
+ * 必须先二次确认再发请求：额度是真金白银，取消时**一个请求都不发**。文案写「1~2 次」不是保守说法：
+ * 模型输出被截断时后端会自动重试一次并补记额度（见 `ai_grading._call_model` 的
+ * `_record_extra_grade_call`），所以一次点击最多扣 2 次。结果按「发起时的 assignmentId」校对后才落盘 ——
+ * 请求期间的切换任务不能让旧结果显示在新任务下。
  */
 async function runAnalysis() {
   if (!props.assignmentId || analyzing.value || analysisDisabled.value) return

@@ -7,12 +7,12 @@ from app.models import School, User
 from app.permissions import is_platform_admin
 from app.security import decode_token
 
-# 🔴 SEC-04（2026-11-27）：``must_change_password`` 必须有**服务端**闸门。
-# 此前 16 处全是写/回传、零处鉴权 —— 默认口令 ``123456`` 建号的账号，拿旧 token
-# 可以直接调任意业务接口（实测），前端的强制改密守卫只挡得住浏览器。
-# 白名单只保留**完成强制改密闭环**所需的自身接口；其余一律 403。
-# 与前端对齐：PC 路由守卫（router/index.js:341-356）与移动端（Login.vue:115）
-# 本来就只放改密页，本闸门堵的是「绕过前端直接 curl」的路径，两边语义一致。
+# 🔴 SEC-04（2026-11-27）：``must_change_password`` 必须有**服务端**闸门 —— 否则默认
+# 口令 ``123456`` 建号的账号拿旧 token 就能直接调任意业务接口（实测），前端的强制改密
+# 守卫只挡得住浏览器。白名单只保留**完成强制改密闭环**所需的自身接口；其余一律 403。
+# 与前端对齐：PC 路由守卫（`router/index.js` 的强制改密守卫段）与移动端
+# （`mobile/views/Login.vue` 里 `must_change_password` 的分支）本来就只放改密页，本闸门
+# 堵的是「绕过前端直接 curl」的路径，两边语义一致。
 _MCP_ALLOWED_PREFIXES = (
     "/api/auth/password",   # 改密（闭环本体；依赖 get_current_user，必须放行）
     "/api/auth/logout",     # 登出（不依赖本依赖，列出仅为完整性）

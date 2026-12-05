@@ -608,18 +608,16 @@ def restore_backup(db: Session, name: str, user, confirm: str) -> dict:
     # 库里不会留下任何已改动的状态。版本落后则放行但带警告（用户可能是刻意回退）。
     schema_warning = check_schema_version(dump_alembic_versions(statements))
 
-    # 🔴 顺序是硬要求：**先拍快照，再 rollback**。
-    # rollback 会让 ORM 对象全部过期，之后再读 ``user.username`` 会触发一次 SELECT，
-    # 于是又开了一个事务、又拿回 ``users`` 的共享 MDL —— 恢复继续卡在自己身上
-    # （探针实测：1205 Lock wait timeout，且是在「已经加了 lock_wait_timeout」之后）。
+    # 🔴 顺序是硬要求：**先拍快照，再 rollback**。rollback 会让 ORM 对象全部过期，之后再读
+    # ``user.username`` 会触发一次 SELECT ⇒ 又开一个事务、又拿回 ``users`` 的共享 MDL，恢复继续
+    # 卡在自己身上（探针实测：1205 Lock wait timeout，且是在「已经加了 lock_wait_timeout」之后）。
     actor = _actor_snapshot(user)
 
-    # 🔴 必须先把「当前请求自己的事务」结束掉，否则恢复一定卡死。
-    # 机制：MySQL 的 MDL（metadata lock）默认 ``lock_wait_timeout = 31536000``（一年）。
-    # 本请求前面已经查过 users（鉴权），SQLAlchemy 在 autocommit=False 下会一直留着
-    # 这个事务，于是它持有 ``users`` 的共享 MDL —— 恢复执行 ``DROP TABLE users`` 时
-    # 会**无限等待自己**，表现为接口一直转圈直到 nginx/浏览器超时，且库里已被改了一半。
-    # 因此这里结束本会话事务，并给恢复连接设 30s 的锁等待上限（见下）。
+    # 🔴 必须先把「当前请求自己的事务」结束掉，否则恢复一定卡死。机制：MySQL 的 MDL 默认
+    # ``lock_wait_timeout = 31536000``（一年），本请求前面已查过 users（鉴权），
+    # autocommit=False 下 SQLAlchemy 会一直留着这个事务 ⇒ 持有 ``users`` 的共享 MDL ——
+    # 恢复执行 ``DROP TABLE users`` 时会**无限等待自己**，表现为接口一直转圈直到超时，
+    # 且库里已被改了一半。故这里结束本会话事务，并给恢复连接设 30s 锁等待上限（见下）。
     try:
         db.rollback()
     except Exception:  # noqa: BLE001 - 会话已断开也不该挡住恢复

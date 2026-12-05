@@ -85,9 +85,8 @@
 /**
  * 成绩分析页签。
  *
- * 从 Scores.vue 原样搬迁而来（模板 46-87 行的页签内部内容 + 趋势弹窗 91-94 行，
- * 以及全部 analysis / trend 状态与函数、`.analysis-head` 样式）。
- * 通过 props.active 监听页签切入，等价替代原父组件的 `@tab-change` 触发
+ * 从 Scores.vue 拆分而来（成绩分析页签模板 + 成绩趋势弹窗，以及全部 analysis / trend 状态与函数、
+ * `.analysis-head` 样式）。通过 props.active 监听页签切入，等价替代原父组件的 `@tab-change` 触发
  * loadAnalysisOptions（不加 immediate，保证首屏不产生额外请求）。
  */
 import { ref, watch, nextTick } from 'vue'

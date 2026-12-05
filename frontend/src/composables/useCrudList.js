@@ -1,25 +1,14 @@
 /**
- * 列表页通用 CRUD 逻辑。
+ * 列表页通用 CRUD：把 `views/admin/` 下 20+ 个列表页重复的分页 / 加载 / 删除样板收敛为一处，
+ * 页面只保留「筛选条件 + 参数拼装」的差异部分。与 StateView 配合：`loading` / `error` / `empty`
+ * 直接透传，`load` 作为 `@retry` 回调。
  *
- * 背景：`views/admin/` 下 20+ 个列表页各自手写同一套样板（约 40 行/页）——
- * 声明 page / pageSize / total / loading / error / items，再写 load() 的
- * try-catch-finally、onPage()、remove()（confirm → 调接口 → 提示 → 重新加载）。
- * 本模块把这些收敛为一处，页面只保留「筛选条件 + 参数拼装」的差异部分。
- *
- * 使用示例：
  * ```js
- * const {
- *   items, page, pageSize, total, loading, error, load, reload, onPage, remove,
- * } = useCrudList(studentApi.list, {
- *   removeApi: studentApi.remove,
- *   buildParams: () => ({ keyword: keyword.value, class_id: classId.value }),
- *   removeTip: (row) => `确定删除学生「${row.name}」吗？`,
+ * const { items, loading, error, load, reload, onPage, remove } = useCrudList(studentApi.list, {
+ *   removeApi: studentApi.remove, buildParams: () => ({ class_id: classId.value }),
  * })
  * watch(keyword, reload)   // 注意用 reload：搜索条件变化必须重置页码
  * ```
- *
- * 与 StateView 配合：`loading` / `error` / `empty` 直接透传给
- * `<StateView>`，`load` 作为 `@retry` 回调。
  */
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -53,15 +42,12 @@ export function useCrudList(listApi, options = {}) {
   const error = ref(false)
 
   /**
-   * 「最后一次请求胜出」序号。
-   *
-   * 每次 load() 自增一次并记住自己的序号（my）；响应回来时若 my 已不是当前序号，
+   * 「最后一次请求胜出」序号：每次 load() 自增并记住自己的序号（my），响应回来时若 my 已不是当前序号，
    * 说明期间又发起了更新的请求，则**丢弃本次结果**，不写回 items / total / onLoaded。
    *
-   * 为什么需要它：`api/request.js` 的同 key 并发去重 key 里**含 params**，
-   * 于是「第 2 页」和「第 3 页」是两个不同的 key、互相不会取消。快速翻页或连续改筛选时，
-   * 先发的慢响应会后到并覆盖新结果（§3.2）。序号保护与取消处理（§3.4）一起保证：
-   * 只有最新一次请求能改动状态。
+   * 为什么需要：`api/request.js` 的同 key 并发去重 key 里**含 params**，「第 2 页」和「第 3 页」是两个
+   * 不同的 key、互不取消 —— 快速翻页或连续改筛选时先发的慢响应会后到并覆盖新结果（§3.2）。序号保护与
+   * 取消处理（§3.4）一起保证：只有最新一次请求能改动状态。
    */
   let seq = 0
 
@@ -104,9 +90,8 @@ export function useCrudList(listApi, options = {}) {
   }
 
   /**
-   * 重置到第 1 页后重新加载。
-   * 搜索 / 筛选条件变化必须走这里 —— 否则在第 3 页改关键词会拿新条件查旧页码，
-   * 得到错乱结果（原实现多处遗漏了重置页码）。
+   * 重置到第 1 页后重新加载。搜索 / 筛选条件变化必须走这里 —— 否则在第 3 页改关键词会拿新条件查旧页码，
+   * 得到错乱结果。
    */
   function reload() {
     page.value = 1
@@ -127,11 +112,11 @@ export function useCrudList(listApi, options = {}) {
   }
 
   /**
-   * 删除单条：二次确认 → 调接口 → 提示 → 重新加载。
-   * 用户取消确认时静默返回（Element Plus 的 confirm 在取消时会 reject）。
+   * 删除单条：二次确认 → 调接口 → 提示 → 重新加载。用户取消确认时静默返回（Element Plus 的 confirm
+   * 在取消时会 reject）。
    *
-   * 删除属于「结果集变小」，必须回到第 1 页（reload）而非停留在当前页（load）：
-   * 在第 N 页删掉最后一条后，重查第 N 页只会得到空列表，用户会误以为整页都被删了（§3.3）。
+   * 删除属于「结果集变小」，必须回到第 1 页（reload）而非停留当前页（load）：在第 N 页删掉最后一条后，
+   * 重查第 N 页只会得到空列表，用户会误以为整页都被删了（§3.3）。
    */
   async function remove(row) {
     if (!removeApi) {

@@ -392,10 +392,9 @@ def create_quiz(db: Session, payload: dict, user) -> dict:
     if not title:
         raise HTTPException(status_code=400, detail="测验标题不能为空")
 
-    # 🔴 顺序不能反：**先把题目全部校验并构造成对象，再落库**。
-    # 若「先 flush 出 quiz 行，再逐题 build_question」，任一道题抛 400 都会把半成品
-    # 测验留在 session 里，被后续任意一次 commit 顺带写进库 —— 实测留下孤儿草稿卷
-    # （两次非法建卷后，测验列表从 1 份变成 3 份）。校验前置后，到这里为止库里、
+    # 🔴 顺序不能反：**先把题目全部校验并构造成对象，再落库**。若「先 flush 出 quiz 行，再逐题
+    # build_question」，任一道题抛 400 都会把半成品测验留在 session 里、被后续任意一次 commit
+    # 顺带写进库（实测：两次非法建卷后测验列表从 1 份变成 3 份）。校验前置后，到这里为止库里、
     # session 里都没有任何待写对象，异常不会污染事务。
     raw_questions = payload.get("questions") or []
     if not isinstance(raw_questions, list):
@@ -434,9 +433,9 @@ def create_quiz(db: Session, payload: dict, user) -> dict:
         for q in built:
             q.quiz_id = quiz.id
         db.add_all(built)
-        # 🔴 audit 必须和业务数据在同一事务里（B-1）：`audit()` 不 commit，
-        # 而 `get_db()` 收尾只有 `close()` —— commit 之后再 add 的审计行会随事务丢掉，
-        # 接口却照常返回 200。本包 7 处 audit 都是这个位置，改一处就要改七处。
+        # 🔴 audit 必须和业务数据在同一事务里（B-1）：`audit()` 不 commit，而 `get_db()` 收尾只有
+        # `close()` —— commit 之后再 add 的审计行会随事务丢掉，接口却照常返回 200。本包 7 处 audit
+        # 都是这个位置，改一处就要改七处。
         audit(db, user, "create_quiz", target=f"测验-{quiz.title}", class_id=quiz.class_id)
         db.commit()
     except HTTPException:
@@ -506,10 +505,9 @@ def update_quiz(db: Session, quiz_id: int, payload: dict, user) -> dict:
 
     try:
         if built is not None:
-            # 整卷替换：物理删旧题（quiz_answers 有 CASCADE，但草稿阶段本就不该有作答）。
-            # 用 Query.delete() 而不是逐条 db.delete() —— 后者会先 SELECT 一遍再逐行删。
-            # 注：Query.delete() 不经过 do_orm_execute，租户条件不注入；此处按 quiz_id
-            # 过滤且父资源已通过 _get_quiz 校验归属，作用域是安全的。
+            # 整卷替换：物理删旧题（quiz_answers 有 CASCADE，草稿阶段本就不该有作答）。用
+            # Query.delete() 而非逐条 db.delete()（后者先 SELECT 一遍再逐行删）。注：Query.delete()
+            # 不经过 do_orm_execute、租户条件不注入；此处按 quiz_id 过滤且父资源已过 _get_quiz 校验。
             db.query(QuizQuestion).filter(QuizQuestion.quiz_id == quiz.id).delete(
                 synchronize_session=False
             )

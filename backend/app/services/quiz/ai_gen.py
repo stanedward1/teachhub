@@ -431,10 +431,10 @@ def generate_draft(
             messages.append({"role": "user", "content": user_message})
 
         max_tokens = get_ai_max_tokens(db)
-        # 🔴 外呼前结束只读事务，把连接还回池（RBT-67，详见模块 docstring 第 4 条）。
-        # school_id 必须在 rollback **前**提取成普通 int：rollback 会过期 `quiz`，
-        # 之后任何 ORM 属性访问（含调用点传参求值）都触发补查、重开事务，等于整个
-        # 2×AI_ANALYSIS_TIMEOUT 窗口攥着 1 条池连接 —— 与 ai_analysis 的预提取同口径。
+        # 🔴 外呼前结束只读事务，把连接还回池（RBT-67，详见模块 docstring 第 4 条）。school_id
+        # 必须在 rollback **前**提取成普通 int：rollback 会过期 `quiz`，之后任何 ORM 属性访问
+        # （含调用点传参求值）都触发补查、重开事务 —— 等于整个 2×AI_ANALYSIS_TIMEOUT 窗口攥着
+        # 1 条池连接（与 ai_analysis 的预提取同口径）。
         school_id = quiz.school_id
         db.rollback()
 

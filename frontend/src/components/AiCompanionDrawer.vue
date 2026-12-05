@@ -186,9 +186,8 @@ function nextKey() {
 }
 
 /**
- * 消息对象工厂：4 处同构字面量收敛（历史映射 / 乐观气泡 / 成功回答 / 失败气泡）。
- * 默认自增 _key；overrides 显式传入 _key（服务端历史 id）时不消耗本地序号，
- * 保持既有 _key 生成顺序与数值行为不变。
+ * 消息对象工厂：4 处同构字面量收敛（历史映射 / 乐观气泡 / 成功回答 / 失败气泡）。默认自增 _key；
+ * overrides 显式传入 _key（服务端历史 id）时不消耗本地序号，保持既有 _key 生成顺序与数值行为不变。
  * @param {object} [overrides] 覆盖默认值的字段（如 role/content/failed/question/_key）
  */
 function makeMsg(overrides = {}) {
@@ -244,8 +243,8 @@ async function loadHistory() {
     )
     await scrollToBottom()
   } catch (e) {
-    // 首屏无会话不应报错：后端契约返 conversation_id=null + 空数组；
-    // 真正失败的原因由全局拦截器提示，这里静默降级为空列表
+    // 首屏无会话不应报错：后端契约返 conversation_id=null + 空数组；真正失败的原因由全局拦截器提示，
+    // 这里静默降级为空列表
     if (unmounted) return
     messages.value = []
   } finally {
@@ -260,9 +259,8 @@ function askQuick(q) {
 }
 
 /**
- * 拉取本生今日剩余次数（每生独立配额，docs/DESIGN-AI学伴配额.md D4）。
- * 打开抽屉 / 提问成功 / 提问失败后各调一次；**不本地减一** —— 服务端 DB 是唯一权威源。
- * 失败静默降级（remaining 保持原值或 null），不阻塞主流程。
+ * 拉取本生今日剩余次数（每生独立配额，docs/DESIGN-AI学伴配额.md D4）。打开抽屉 / 提问成功 / 提问失败后
+ * 各调一次；**不本地减一** —— 服务端 DB 是唯一权威源。失败静默降级（remaining 保持原值或 null），不阻塞主流程。
  */
 async function loadQuota() {
   if (!props.assignmentId) return
@@ -276,8 +274,7 @@ async function loadQuota() {
 }
 
 /**
- * 发送提问。
- * 防重入守卫不得跨 await：sending 在任何 await 之前置位，try/finally 复位。
+ * 发送提问。防重入守卫不得跨 await：sending 在任何 await 之前置位，try/finally 复位。
  * @param {string} [questionOverride] 重试时沿用原提问
  */
 async function send(questionOverride) {
@@ -347,12 +344,10 @@ function retry(index) {
     ElMessage.warning('今日 AI 学伴次数已用完，明天再来吧')
     return
   }
-  // 优先取该失败气泡自带的提问（多个失败气泡并存时不串位），
-  // 兜底走 failedQuestion（兼容旧消息对象 / 历史路径）
+  // 优先取该失败气泡自带的提问（多个失败气泡并存时不串位），兜底走 failedQuestion（兼容旧消息对象 / 历史路径）
   const question = messages.value[index]?.question ?? failedQuestion.value
   if (!question) return
-  // 提问气泡 + 失败回答气泡一起移除，交由 send 重建，避免提问重复
-  // （仅删失败回答会让 send 再 push 一条新的用户气泡，原提问留在列表里）
+  // 提问气泡 + 失败回答气泡一起移除，交由 send 重建，避免提问重复（仅删失败回答会让 send 再 push 一条新的用户气泡，原提问留在列表里）
   const hasPrevUser = index > 0 && messages.value[index - 1]?.role === 'user'
   messages.value.splice(hasPrevUser ? index - 1 : index, hasPrevUser ? 2 : 1)
   send(question)

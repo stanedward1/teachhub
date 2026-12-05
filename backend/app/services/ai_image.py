@@ -22,9 +22,9 @@ logger = logging.getLogger("teachhub.ai")
 # DeepSeek 视觉接口原生支持的 4 种格式（由文件内容判定，不看扩展名）
 SUPPORTED_FORMATS = ("jpeg", "png", "gif", "webp")
 
-# 单图像素总量上限（SEC-05）。模型侧最终只吃缩放后的长边 `max_side`（默认 ≤1600 ⇒ 约
-# 256 万像素），4000 万是「绝不误伤真实手机原图」与「防止单图解爆进程」之间的折中：
-# 常见 5000×4000 手机照片是 2000 万，仍可通过。
+# 单图像素总量上限（SEC-05）。模型侧最终只吃缩放后的长边 `max_side`（默认 ≤1600 ⇒ 约 256 万
+# 像素），4000 万是「绝不误伤真实手机原图」（常见 5000×4000 是 2000 万，仍可通过）与「防止单图
+# 解爆进程」之间的折中。
 _MAX_PIXELS = 40_000_000
 
 
@@ -124,9 +124,8 @@ def prepare_data_url(
 
         from PIL import Image, ImageOps
     except ImportError:
-        # 降级：Pillow 不可用时，用嗅探出的格式拼原始 base64 data URL 直接送出。
-        # 仍遵守「永不抛异常、永不阻塞批改」契约——模型能看原始字节，
-        # 只是放弃了缩放 / EXIF 摆正 / 透明保留等优化。
+        # 降级：Pillow 不可用时，用嗅探出的格式拼原始 base64 data URL 直接送出。仍遵守
+        # 「永不抛异常、永不阻塞批改」契约 —— 模型能看原始字节，只是放弃了缩放 / EXIF 摆正 / 透明保留。
         logger.warning("Pillow 未安装，图片降级为原始字节直送（无缩放/EXIF 摆正）：%s", path)
         encoded = base64.b64encode(raw).decode("ascii")
         mime = {
@@ -139,11 +138,10 @@ def prepare_data_url(
 
     try:
         img = Image.open(BytesIO(raw))
-        # 🔴 像素总量护栏（SEC-05）：0.49MB 的 PNG 可以解出 1.69 亿像素。Pillow 只在
-        # >89M 时 `DecompressionBombWarning`（**只告警不阻断**）、>178M 才抛
-        # `DecompressionBombError`，中间区间会真的把整图解出来 ⇒ 单张图就能把进程撑爆
-        # （批改与 API 同进程，OOM 会带走全部租户）。这里在 EXIF 摆正 / 缩放**之前**拦，
-        # 因为 `img.size` 只读文件头，触发时一次解码都没发生。
+        # 🔴 像素总量护栏（SEC-05）：0.49MB 的 PNG 可以解出 1.69 亿像素。Pillow 只在 >89M 时
+        # `DecompressionBombWarning`（**只告警不阻断**）、>178M 才抛 `DecompressionBombError`，
+        # 中间区间会真的把整图解出来 ⇒ 单张图就能把进程撑爆（批改与 API 同进程，OOM 带走全部
+        # 租户）。这里在 EXIF 摆正 / 缩放**之前**拦，因为 `img.size` 只读文件头，一次解码都没发生。
         width, height = img.size
         if width * height > _MAX_PIXELS:
             return None, f"图片像素过大（{width}×{height}，上限 {_MAX_PIXELS // 10_000} 万像素）"
@@ -167,9 +165,8 @@ def prepare_data_url(
             except (EOFError, ValueError):
                 pass
 
-        # 预缩放不损失模型信息：官方每图 token 上限 1024，
-        # 1300×1300 与 5000×5000 的图消耗完全相同，原图直送纯浪费。
-        # 仅在长边超过 max_side 时缩放（绝不放大）。
+        # 预缩放不损失模型信息：官方每图 token 上限 1024，1300×1300 与 5000×5000 消耗相同，
+        # 原图直送纯浪费。仅在长边超过 max_side 时缩放（绝不放大）。
         if max(img.size) > max_side:
             img.thumbnail((max_side, max_side), Image.LANCZOS)
 

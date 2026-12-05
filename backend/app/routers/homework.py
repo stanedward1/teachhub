@@ -109,7 +109,7 @@ def list_submissions(
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    # page/page_size 均缺省时走 service 层全量兼容路径（返回结构与历史完全一致）
+    # 同上：page/page_size 均缺省时走 service 层全量兼容路径（语义见 list_assignments）
     return homework_service.list_submissions(db, assignment_id, user, page, page_size)
 
 

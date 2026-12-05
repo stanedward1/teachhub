@@ -48,8 +48,8 @@
       </div>
     </div>
 
-    <!-- 最近导入记录：只读摘要。逐行失败原因仅此一处留存——
-         审计日志（operation_logs）只记「成功 N 条」，关掉弹窗后就查不到失败明细了。 -->
+    <!-- 最近导入记录：只读摘要。逐行失败原因仅此一处留存 —— 审计日志（operation_logs）只记「成功 N 条」，
+         关掉弹窗后就查不到失败明细了。 -->
     <el-collapse v-if="history.length" class="import-history">
       <el-collapse-item :title="`最近导入记录（${history.length} 条）`" name="history">
         <div v-for="h in history" :key="h.id" class="history-item">
@@ -78,10 +78,7 @@
 
 <script setup>
 /**
- * 通用 Excel 批量导入弹窗。
- *
- * 抽取自 Students.vue 与 Scores.vue 中逐字重复的导入弹窗（约 120 行 ×2），
- * 统一「下载模板 → 拖拽选择文件 → 上传 → 展示成功/失败明细」流程。
+ * 通用 Excel 批量导入弹窗：统一「下载模板 → 拖拽选择文件 → 上传 → 展示成功/失败明细」流程，
  * 业务差异（导入哪个接口、模板文件名）通过 props 注入。
  */
 import { ref } from 'vue'
@@ -101,18 +98,15 @@ const props = defineProps({
   /** 上传区提示文案 */
   tip: { type: String, default: '仅支持 .xlsx / .xls 格式' },
   /**
-   * 导入请求：接收 FormData，返回 `{ success, errors }` 形状的结果。
-   * 由父组件注入对应模块的 API，如 `(fd) => studentApi.import(fd)`。
+   * 导入请求：接收 FormData，返回 `{ success, errors }` 形状的结果；由父组件注入对应模块的 API，
+   * 如 `(fd) => studentApi.import(fd)`。
    */
   importFn: { type: Function, required: true },
   /**
-   * 导入类别（`student` / `score`），用于筛选「最近导入记录」。
-   * 留空则不加载历史（见 loadHistory）。
+   * 导入类别（`student` / `score`），用于筛选「最近导入记录」；留空则不加载历史（见 loadHistory）。
    */
   importType: { type: String, default: '' },
-  /**
-   * 模板下载请求（可选）：返回二进制内容；不传则隐藏「下载模板」按钮。
-   */
+  /** 模板下载请求（可选）：返回二进制内容；不传则隐藏「下载模板」按钮。 */
   templateUrl: { type: Function, default: null },
   /** 下载模板时的文件名 */
   templateFilename: { type: String, default: '导入模板.xlsx' },
@@ -136,12 +130,9 @@ function reset() {
 }
 
 /**
- * 加载最近导入记录。
- *
- * 失败明细在服务端只落 `import_history.errors`：审计日志只有「成功 N 条」的汇总，
- * 关掉弹窗后逐行失败原因就查不到了，故在此单独呈现。
- * 属只读附加信息，失败**静默**降级：请求带 `_silent`，只写 console、不弹全局错误提示，
- * 也绝不影响导入主流程（详见 api/request.js 的 notifyError）。
+ * 加载最近导入记录。失败明细在服务端只落 `import_history.errors`（审计日志只有「成功 N 条」的汇总，
+ * 关掉弹窗后逐行失败原因就查不到了），故在此单独呈现。属只读附加信息，失败**静默**降级：请求带
+ * `_silent`，只写 console、不弹全局错误提示，也绝不影响导入主流程（详见 api/request.js 的 notifyError）。
  */
 async function loadHistory() {
   if (!props.importType) return

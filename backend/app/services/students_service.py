@@ -402,12 +402,10 @@ def remove_class_teacher(db: Session, user: User, class_id: int, teacher_id: int
         raise HTTPException(status_code=403, detail="只有管理员可以配置科任老师")
     # 🔴 必须先做**班级归属校验**：`class_teachers` 表**没有 `school_id` 列**，因此不在
     # `tenant.py:_tenant_models()` 里 —— 下面那条 ClassTeacher 查询**没有任何租户过滤**。
-    # 少了这一句，学校管理员只要猜到 `class_id`/`teacher_id`（自增整数，可枚举）就能
-    # **删除他校班级的科任关联**，且 404/200 的差异还是个存在性 oracle
-    # （2026-09-26 已用探针实证：学校1管理员删学校2关联恒 200 且行数 1→0，
-    # 见 docs/REVIEW-2026-09-25-code-audit.md P1-A）。
-    # `Classroom` 含 `school_id` ⇒ `db.get` 走 `do_orm_execute` 注入，跨校直接 404。
-    # 口径与同文件 `add_class_teacher` 一致。
+    # 少了这一句，学校管理员只要猜到 `class_id`/`teacher_id`（自增整数，可枚举）就能**删除他校
+    # 班级的科任关联**，且 404/200 的差异还是个存在性 oracle（2026-09-26 探针实证：学校1管理员
+    # 删学校2关联恒 200 且行数 1→0，见 docs/REVIEW-2026-09-25-code-audit.md P1-A）。
+    # `Classroom` 含 `school_id` ⇒ `db.get` 走 `do_orm_execute` 注入，跨校直接 404；口径同 `add_class_teacher`。
     get_or_404(db, Classroom, class_id, detail="班级不存在")
     ct = db.query(ClassTeacher).filter(
         ClassTeacher.class_id == class_id, ClassTeacher.teacher_id == teacher_id
@@ -505,11 +503,10 @@ def create_student(db: Session, user: User, payload: StudentIn) -> dict:
         # 不是参数格式错误。与同文件其它建号/建卡冲突、`uq_student_school_no` 兜底
         # 的 IntegrityError handler（main.py）统一为 409。
         raise HTTPException(status_code=409, detail="学号已存在")
-    # 🔴 同班同名建号冲突必须在**写库之前**判定（RBT-66）：学生登录名即姓名，同班内
-    # 唯一性由 `uq_user_scope_username` 兜底，同班已有同名账号时建号必然撞唯一键。
-    # 旧实现是「查不到自己的账号就跳过建号、照样返回 200」，教师以为账号已建好，
-    # 直到该生登录失败才发现。这里显式 409（与 `update_student` 转班撞同名同学同一口径），
-    # 且因为判定在 `Student(...)` 之前，失败时不会留下「有档案没账号」的半成品。
+    # 🔴 同班同名建号冲突必须在**写库之前**判定（RBT-66）：学生登录名即姓名，同班唯一性由
+    # `uq_user_scope_username` 兜底。此前是「查不到自己的账号就跳过建号、照样返回 200」，教师
+    # 以为账号已建好，直到该生登录失败才发现。这里显式 409，且判定在 `Student(...)` 之前，失败时
+    # 不会留下「有档案没账号」的半成品。
     conflict_reason = _account_blocked_reason(db, class_id, name)
     if conflict_reason:
         raise HTTPException(status_code=409, detail=conflict_reason)
@@ -544,13 +541,12 @@ def create_student(db: Session, user: User, payload: StudentIn) -> dict:
     db.add(s)
     db.flush()
     # 自动同步生成学生登录账号（登录名 = 姓名，默认密码 123456）
-    # 🔴 一律走 `build_student_user`（唯一建号入口）：它会显式传 `school_id`、回填
-    # `student_id`，并由口令强度自动推导 `must_change_password` —— 原实现手写
-    # `User(...)` 时漏了该标记，默认口令 123456 可长期使用（审计 SMP-24）。
-    # 🔴 定位走硬外键（get_account_of_student）；新建时**必须回填 `student_id`**，
-    # 否则该账号此后只剩「班级 + 姓名」软匹配可用，改名/转班就会串人（RBT-35）。
-    # 走到这里还能命中账号，只可能是「已删学生遗留的孤儿账号」（同班无同名档案，
-    # 见 `find_account_conflict` 的判据）——认领并回填，而不是再建一个撞唯一键的。
+    # 🔴 一律走 `build_student_user`（唯一建号入口）：显式传 `school_id`、回填 `student_id`，
+    # 并由口令强度自动推导 `must_change_password` —— 手写 `User(...)` 漏了该标记会让默认口令
+    # 123456 长期可用（审计 SMP-24）。
+    # 🔴 定位走硬外键（get_account_of_student）；新建时**必须回填 `student_id`**，否则此后只剩
+    # 「班级 + 姓名」软匹配可用，改名/转班就会串人（RBT-35）。走到这里还能命中账号，只可能是
+    # 「已删学生遗留的孤儿账号」（见 `find_account_conflict` 的判据）—— 认领并回填，别再造一个撞唯一键的。
     exists_user = get_account_of_student(db, s)
     if not exists_user:
         # 🔴 `school_id` 必须显式归属（平台超管上下文 `before_flush` 不回填 ⇒ 落 NULL
@@ -664,13 +660,12 @@ def update_student(db: Session, user: User, student_id: int, payload: StudentUpd
         new_school_id = target_cls.school_id
     else:
         new_school_id = s.school_id
-    # 🔴 学号可改（RBT-120），唯一性在这里显式判定：`uq_student_school_no` =
-    # ``(school_id, student_no)``。两个坑：
-    # 1. 前端编辑弹窗**整行原样提交**，未改动时也会带上同值 ⇒ 判据必须是
-    #    「目标值 != 当前值」，否则每次保存都会撞到自己的唯一键、误报 409；
-    # 2. 跨校转学（仅平台超管）时归属已换成目标校，必须按 ``new_school_id`` 查，
-    #    且超管上下文 `set_tenant(None)` 不注入租户 ⇒ 必须显式给 school_id，
-    #    否则会拿别校占用的学号误报冲突。冲突 → 409（RDB-71：状态冲突不是参数错误）。
+    # 🔴 学号可改（RBT-120），唯一性在这里显式判定：`uq_student_school_no` = ``(school_id, student_no)``。
+    # 两个坑：
+    # 1. 前端编辑弹窗**整行原样提交**，未改动也带同值 ⇒ 判据必须是「目标值 != 当前值」，否则
+    #    每次保存都撞到自己的唯一键、误报 409；
+    # 2. 跨校转学（仅平台超管）归属已换，必须按 ``new_school_id`` 查且显式给 school_id（超管上下文
+    #    `set_tenant(None)` 不注入租户），否则会拿别校占用的学号误报冲突。冲突 → 409（RDB-71）。
     new_student_no = data.get("student_no")
     if new_student_no is not None:
         new_student_no = str(new_student_no).strip()
@@ -700,8 +695,7 @@ def update_student(db: Session, user: User, student_id: int, payload: StudentUpd
     # 幽灵学生（RBT-59）。历史业务数据（提交/成绩/考勤）**刻意不迁移**：它们属于
     # 发生时的学校，原校仍可查阅；迁移会把两校的统计口径一起改掉。
     s.school_id = new_school_id
-    # 账号身份同步（RBT-35）：档案改了名/换了班，账号必须跟着改，否则「班级 + 姓名」
-    # 这把软钥匙从此指向别人。
+    # 账号身份同步（RBT-35）：档案改了名/换了班，账号必须跟着改，否则「班级 + 姓名」这把软钥匙指向别人。
     _sync_account_identity(db, account, s)
     # 记录寄宿/通学状态变更
     new_type = data.get("student_type")
@@ -785,10 +779,9 @@ def reset_student_password(db: Session, student_id: int, payload: dict, user: Us
         u.password_hash = hash_password(new_pwd)
         u.must_change_password = must_change
     audit(db, user, "reset_student_password", target=f"{s.name} ({s.student_no})", student_id=student_id)
-    # 🔴 改密必须同时踢掉该账号的**全部既有会话**（SEC-02）：与 `admin_service.reset_password`
-    # （:495）、`auth_service.change_password` 同一不变量。少了这一步，重置只挡住「新登录」——
-    # 攻击者手里的旧 access 仍 200、旧 refresh 仍能换新 access（`token_version` 没变），
-    # 最长可续 30 天，且每次重置都赶不走他，「改密」对被盗账号等于无效。
+    # 🔴 改密必须同时踢掉该账号的**全部既有会话**（SEC-02）：与 `admin_service.reset_password`、
+    # `auth_service.change_password` 同一不变量。否则旧 access 仍 200、旧 refresh 仍能换新
+    # access（`token_version` 没变），最长可续 30 天，「改密」对被盗账号等于无效。
     # `u` 为 None 表示本次是**新建**账号（无既有会话），跳过即可。
     if u is not None:
         invalidate_user_sessions(db, u)
@@ -812,9 +805,8 @@ def batch_reset_student_passwords(db: Session, payload, user: User) -> dict:
       前端据此提示「成功 n 人 / 失败 m 人」。
 
     ⚠️ 批量操作有上限（schema 层 `max_length=500`），避免一次事务过大。
-    ⚠️ 改密即踢出会话：每个被成功改密的学生都会作废其全部既有会话（SEC-02），与
-    单个改密、`admin_service.reset_password` 同一不变量。旧文案曾写「与单个改密一致地
-    不踢出」，那条口径本身就是缺陷（攻击者旧 refresh 可续 30 天），已于 2026-11-17 改掉。
+    ⚠️ 改密即踢出会话：每个被成功改密的学生都会作废其全部既有会话（SEC-02），与单个改密、
+    `admin_service.reset_password` 同一不变量 —— 勿退回「不踢出」的旧口径（攻击者旧 refresh 可续 30 天）。
     """
     new_pwd = (getattr(payload, "password", None) or "").strip() or "123456"
     must_change = validate_password_strength(new_pwd) is not None
@@ -846,8 +838,7 @@ def batch_reset_student_passwords(db: Session, payload, user: User) -> dict:
             failed.append({"id": sid, "reason": e.detail})
             continue
 
-        # 定位口径与单个改密完全一致（`get_account_of_student`：硬外键优先，
-        # 软匹配的歧义由它裁决 —— RBT-35 / RBT-65）
+        # 定位口径与单个改密完全一致（`get_account_of_student`：硬外键优先，歧义由它裁决 —— RBT-35 / RBT-65）
         u = get_account_of_student(db, s)
         if not u:
             # 同班同名占用账号 ⇒ 该生归入失败清单（不中断整批、更不能去改同学的密码）
@@ -877,8 +868,7 @@ def batch_reset_student_passwords(db: Session, payload, user: User) -> dict:
             target=f"{s.name} ({s.student_no})",
             student_id=sid,
         )
-        # 改密即踢会话（SEC-02），与单个改密同一口径：批量路径同样不能只挡新登录。
-        # `u` 为 None = 本次新建账号（无既有会话）。
+        # 改密即踢会话（SEC-02），与单个改密同一口径；`u` 为 None = 本次新建账号（无既有会话）。
         if u is not None:
             invalidate_user_sessions(db, u)
         updated += 1
