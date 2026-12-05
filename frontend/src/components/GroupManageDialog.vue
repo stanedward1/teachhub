@@ -50,15 +50,18 @@
           </el-table-column>
           <el-table-column label="分数" width="100">
             <template #default="{ row }">
-              <!-- D7：未提交展示层计 0 分并标红（不写库）；已提交未评分为「未评分」 -->
-              <span v-if="row.is_unsubmitted" class="score-zero">0 分</span>
-              <span v-else-if="row.score != null" class="score">{{ row.score }}</span>
-              <span v-else class="muted">未评分</span>
+              <!-- D7 渲染口径统一走 scoreCell 原子（utils/scoreDisplay.js）：
+                   未提交 0 分标红（不写库）；已提交未评分为「未评分」 -->
+              <span :class="scoreCell(row).cls">{{ scoreCell(row).text }}</span>
             </template>
           </el-table-column>
         </el-table>
       </div>
     </template>
+    <div v-else-if="loadError" class="empty error-row">
+      <span>小组数据加载失败</span>
+      <el-button link type="primary" size="small" @click="load">重试</el-button>
+    </div>
     <div v-else class="empty">该作业未启用分组</div>
 
     <template #footer>
@@ -71,6 +74,7 @@
 import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { homeworkApi } from '../api'
+import { scoreCell } from '../utils/scoreDisplay'
 
 /**
  * 教师端小组总览弹窗（docs/ARCH-2026-11-29-GROUPS.md §5，复刻 PeerReviewManageDialog 风格）：
@@ -84,10 +88,13 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue'])
 
 const grouped = ref(false)
+const loadError = ref(false)
 const summary = ref({ member_count: 0, submitted_count: 0, completion_rate: 0 })
 const groups = ref([])
 
 async function load() {
+  // 先清错误态：网络失败与「未启用分组」是两回事，不能把失败装成空态（FRONTEND 铁律）
+  loadError.value = false
   grouped.value = false
   groups.value = []
   try {
@@ -101,8 +108,8 @@ async function load() {
     // 后端已按完成率升序（低在前，平局按组序号）；前端不再重排，保持单一排序真源
     groups.value = res.groups || []
   } catch (e) {
-    // 加载失败降级为「未启用分组」（404/403 已由全局拦截器提示）
-    grouped.value = false
+    // 加载失败：单列错误态（可重试），不断言成业务事实「未启用分组」
+    loadError.value = true
   }
 }
 
@@ -201,5 +208,11 @@ async function renameGroup(g) {
   font-size: 13px;
   color: #9ca3af;
   padding: 8px 0;
+}
+.error-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #dc2626;
 }
 </style>

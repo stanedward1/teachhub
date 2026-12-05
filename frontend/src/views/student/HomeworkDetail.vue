@@ -63,9 +63,12 @@
          :key 随提交动作自增，重交后强制重建以刷新失效/补分后的任务列表 -->
     <PeerReviewPanel v-if="submitted" :key="peerReviewKey" :assignment-id="route.params.id" />
 
-    <!-- 我的小组（docs/ARCH-2026-11-29-GROUPS.md）：组名（可编辑一次）+ 组员状态/分数；
-         :key 随提交动作自增 —— 首次提交会触发 D5 补入最小组，重建面板即刷新 -->
-    <GroupPanel v-if="submitted" :key="groupPanelKey" :assignment-id="route.params.id" />
+    <!-- 我的小组（docs/ARCH-2026-11-29-GROUPS.md）：组名（可编辑一次）+ 组员状态/分数。
+         🔴 不按 submitted 挂载（2026-12-04 修复）：未提交学生也要看到小组与「未提交标红
+         0 分」（D7），且「暂未分组：提交后将自动加入」分支正是给未提交者看的——
+         组件内部按 enabled/grouped 自行分态。:key 随提交动作自增，首次提交触发 D5
+         补入最小组后重建面板即刷新 -->
+    <GroupPanel :key="groupPanelKey" :assignment-id="route.params.id" />
 
     <div class="page-card submit-card">
       <h3>提交作业</h3>
