@@ -3,7 +3,7 @@ from fastapi import Depends
 from sqlalchemy.orm import Session
 
 from app.routers.workbench._common import get_current_user, get_db, new_router
-from app.schemas import StudentTagCreate
+from app.schemas import StudentTagIn
 from app.services.workbench import profile_service
 
 router = new_router("学生画像")
@@ -15,7 +15,7 @@ def get_student_profile(student_id: int, user=Depends(get_current_user), db: Ses
 
 
 @router.post("/students/{student_id}/tags")
-def add_student_tag(student_id: int, payload: StudentTagCreate, user=Depends(get_current_user), db: Session = Depends(get_db)):
+def add_student_tag(student_id: int, payload: StudentTagIn, user=Depends(get_current_user), db: Session = Depends(get_db)):
     return profile_service.add_student_tag(db, user, student_id, payload)
 
 

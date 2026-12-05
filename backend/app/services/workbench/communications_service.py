@@ -19,7 +19,7 @@ from app.permissions import (
     is_any_admin,
     is_student_in_teacher_classes,
 )
-from app.schemas import CommunicationCreate
+from app.schemas import CommunicationIn
 from app.utils import (
     get_or_404,
     normalize_page,
@@ -58,7 +58,7 @@ def list_communications(
     return {"items": serialize_list_with_students(db, rows), "total": total}
 
 
-def create_communication(db: Session, user, payload: CommunicationCreate) -> dict:
+def create_communication(db: Session, user, payload: CommunicationIn) -> dict:
     """新增沟通记录。"""
     # 复用返回的 Student 以继承其 school_id（见下方 school_id 说明）
     student = ensure_student_visible(db, user, payload.student_id, detail_403="无权为该学生创建沟通")

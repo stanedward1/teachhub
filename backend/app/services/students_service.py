@@ -47,7 +47,7 @@ from app.permissions import (
     is_student_in_teacher_classes,
     is_teacher_class_owner,
 )
-from app.schemas import StudentCreate, StudentUpdate
+from app.schemas import StudentIn, StudentUpdateIn
 from app.services.auth_service import invalidate_user_sessions
 from app.services.student_account import build_student_user, student_account_conflict_detail
 from app.services.student_serialization import student_out, students_out
@@ -484,7 +484,7 @@ def _account_blocked_reason(
     return student_account_conflict_detail(name or "")
 
 
-def create_student(db: Session, user: User, payload: StudentCreate) -> dict:
+def create_student(db: Session, user: User, payload: StudentIn) -> dict:
     """新增学生，并自动同步生成学生登录账号。"""
     name = payload.name.strip()
     student_no = payload.student_no.strip()
@@ -625,7 +625,7 @@ def _sync_account_identity(db: Session, account: User | None, s: Student) -> Non
         )
 
 
-def update_student(db: Session, user: User, student_id: int, payload: StudentUpdate) -> dict:
+def update_student(db: Session, user: User, student_id: int, payload: StudentUpdateIn) -> dict:
     """更新学生信息（含寄宿状态变更留痕）。"""
     # 仅校验存在性与带班可见性；退学/毕业限制走下方自定义规则（允许改回在籍重新激活）
     s = ensure_student_visible(

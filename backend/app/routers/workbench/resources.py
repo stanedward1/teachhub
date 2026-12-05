@@ -3,7 +3,7 @@ from fastapi import Depends
 from sqlalchemy.orm import Session
 
 from app.routers.workbench._common import dep, get_db, new_router
-from app.schemas import ResourceCreate
+from app.schemas import ResourceIn
 from app.services.workbench import resources_service
 
 router = new_router("教学资源")
@@ -15,7 +15,7 @@ def list_resources(keyword: str = "", _=Depends(dep), db: Session = Depends(get_
 
 
 @router.post("/resources")
-def create_resource(payload: ResourceCreate, user=Depends(dep), db: Session = Depends(get_db)):
+def create_resource(payload: ResourceIn, user=Depends(dep), db: Session = Depends(get_db)):
     return resources_service.create_resource(db, user, payload)
 
 

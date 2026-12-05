@@ -32,8 +32,8 @@ from app.permissions import (
     is_student_in_teacher_classes,
 )
 from app.schemas import (
-    ScoreCreate,
-    ScoreUpdate,
+    ScoreIn,
+    ScoreUpdateIn,
 )
 from app.services.workbench.importer import (
     ROW_FAIL,
@@ -222,7 +222,7 @@ def score_analysis(
     return resp
 
 
-def create_score(db: Session, user, payload: ScoreCreate) -> dict:
+def create_score(db: Session, user, payload: ScoreIn) -> dict:
     """新增成绩。"""
     # 复用返回的 Student 以继承其 school_id（父资源租户归属）
     student = ensure_student_visible(db, user, payload.student_id, detail_403="无权为该学生创建成绩")
@@ -243,7 +243,7 @@ def create_score(db: Session, user, payload: ScoreCreate) -> dict:
     return attach_student(db, to_dict(s), s.student_id)
 
 
-def update_score(db: Session, user, score_id: int, payload: ScoreUpdate) -> dict:
+def update_score(db: Session, user, score_id: int, payload: ScoreUpdateIn) -> dict:
     """更新成绩。"""
     s = get_or_404(db, Score, score_id, detail="记录不存在")
     ensure_student_visible(db, user, s.student_id, detail_403="无权修改该成绩")

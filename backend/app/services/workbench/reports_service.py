@@ -24,7 +24,7 @@ from app.permissions import (
     is_any_admin,
     is_teacher_class_owner,
 )
-from app.schemas import ReportSave
+from app.schemas import ReportSaveIn
 from app.utils import (
     get_or_404,
     parse_date_or_400,
@@ -164,7 +164,7 @@ def list_reports(db: Session, user, class_id: int | None = None) -> dict:
     return {"items": items, "total": len(rows)}
 
 
-def save_report(db: Session, user, payload: ReportSave) -> dict:
+def save_report(db: Session, user, payload: ReportSaveIn) -> dict:
     """新建或更新班级周报。"""
     report_id = payload.id
     title = payload.title.strip()

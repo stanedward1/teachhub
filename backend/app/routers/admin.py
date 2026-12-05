@@ -15,14 +15,14 @@ from app.schemas import (
     AdminPasswordResetIn,
     AdminUserCreateIn,
     AdminUserUpdateIn,
-    AiCredentialSetting,
-    AiCredentialTestSetting,
-    AiGradingSetting,
+    AiCredentialSettingIn,
+    AiCredentialTestSettingIn,
+    AiGradingSettingIn,
     PromotionExecuteIn,
-    RegistrationSetting,
-    SchoolAiSetting,
+    RegistrationSettingIn,
+    SchoolAiSettingIn,
     SettingValueIn,
-    StudentDeviceSetting,
+    StudentDeviceSettingIn,
 )
 from app.services import admin_service, ai_admin_service, promotion_service
 
@@ -146,7 +146,7 @@ def platform_registration(user=Depends(require_super_admin), db: Session = Depen
 
 @router.put("/admin/platform/registration")
 def set_platform_registration(
-    payload: RegistrationSetting,
+    payload: RegistrationSettingIn,
     user=Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):
@@ -161,7 +161,7 @@ def platform_student_device(user=Depends(require_super_admin), db: Session = Dep
 
 @router.put("/admin/platform/student-device")
 def set_platform_student_device(
-    payload: StudentDeviceSetting,
+    payload: StudentDeviceSettingIn,
     user=Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):
@@ -181,7 +181,7 @@ def platform_ai_credential(user=Depends(require_super_admin), db: Session = Depe
 
 @router.put("/admin/platform/ai-credential")
 def set_platform_ai_credential(
-    payload: AiCredentialSetting,
+    payload: AiCredentialSettingIn,
     user=Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):
@@ -191,9 +191,9 @@ def set_platform_ai_credential(
 
 @router.post("/admin/platform/ai-credential/test")
 def test_platform_ai_credential(
-    # 🔴 用**全可选**的 `AiCredentialTestSetting`：`{}` / `null` / 缺 body 都必须 200
-    # （回退已保存凭证）。保存用的 `AiCredentialSetting` 必填校验不受影响（PUT 仍 422）。
-    payload: AiCredentialTestSetting | None = None,
+    # 🔴 用**全可选**的 `AiCredentialTestSettingIn`：`{}` / `null` / 缺 body 都必须 200
+    # （回退已保存凭证）。保存用的 `AiCredentialSettingIn` 必填校验不受影响（PUT 仍 422）。
+    payload: AiCredentialTestSettingIn | None = None,
     user=Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):
@@ -215,7 +215,7 @@ def platform_ai_grading(user=Depends(require_super_admin), db: Session = Depends
 
 @router.put("/admin/platform/ai-grading")
 def set_platform_ai_grading(
-    payload: AiGradingSetting,
+    payload: AiGradingSettingIn,
     user=Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):
@@ -242,7 +242,7 @@ def school_ai_settings(
 @router.put("/admin/schools/{school_id}/ai-settings")
 def set_school_ai_settings(
     school_id: int,
-    payload: SchoolAiSetting,
+    payload: SchoolAiSettingIn,
     user=Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):

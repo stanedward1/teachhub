@@ -28,7 +28,7 @@ from app.platform_settings import (
     is_student_single_device_enabled,
     set_global_setting,
 )
-from app.schemas import RegistrationSetting, StudentDeviceSetting
+from app.schemas import RegistrationSettingIn, StudentDeviceSettingIn
 from app.services.auth_service import invalidate_user_sessions
 from app.services.attendance_service import ATTENDANCE_STATUS
 from app.models import (
@@ -1129,7 +1129,7 @@ def platform_registration(db: Session, user: User) -> dict:
     return {"allow_registration": is_registration_allowed(db)}
 
 
-def set_platform_registration(db: Session, payload: RegistrationSetting, user: User) -> dict:
+def set_platform_registration(db: Session, payload: RegistrationSettingIn, user: User) -> dict:
     """平台超管：开启/关闭「学生自助注册」总开关。
 
     全局作用域（school_id=None），跨校生效：关闭后后端注册接口拒绝注册，
@@ -1151,7 +1151,7 @@ def platform_student_device(db: Session, user: User) -> dict:
     return {"student_single_device": is_student_single_device_enabled(db)}
 
 
-def set_platform_student_device(db: Session, payload: StudentDeviceSetting, user: User) -> dict:
+def set_platform_student_device(db: Session, payload: StudentDeviceSettingIn, user: User) -> dict:
     """平台超管：开启/关闭「学生单设备在线」总开关。
 
     全局作用域（school_id=None），跨校生效：开启后学生每次登录都会作废该账号此前的

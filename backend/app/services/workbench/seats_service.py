@@ -11,7 +11,7 @@ from app.permissions import (
     is_any_admin,
     is_teacher_class_owner,
 )
-from app.schemas import SeatSave
+from app.schemas import SeatSaveIn
 
 
 def _collect_student_ids(layout) -> set:
@@ -81,7 +81,7 @@ def get_seat(db: Session, user, class_id: int) -> dict:
     return {"layout": layout, "columns": s.columns}
 
 
-def save_seat(db: Session, user, payload: SeatSave) -> dict:
+def save_seat(db: Session, user, payload: SeatSaveIn) -> dict:
     """保存班级座位表（不存在则新建）。"""
     class_id = payload.class_id
     # 复用返回的 Classroom 以继承其 school_id

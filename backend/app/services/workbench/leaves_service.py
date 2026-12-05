@@ -20,8 +20,8 @@ from app.permissions import (
     is_student_in_teacher_classes,
 )
 from app.schemas import (
-    LeaveCreate,
-    LeaveUpdate,
+    LeaveIn,
+    LeaveUpdateIn,
 )
 from app.utils import (
     get_or_404,
@@ -63,7 +63,7 @@ def list_leaves(
     return {"items": serialize_list_with_students(db, rows), "total": total}
 
 
-def create_leave(db: Session, user, payload: LeaveCreate) -> dict:
+def create_leave(db: Session, user, payload: LeaveIn) -> dict:
     """新增请假记录。"""
     # 复用返回的 Student 以继承其 school_id（见下方 school_id 说明）
     student = ensure_student_visible(db, user, payload.student_id, detail_403="无权为该学生创建请假")
@@ -87,7 +87,7 @@ def create_leave(db: Session, user, payload: LeaveCreate) -> dict:
     return attach_student(db, to_dict(x), x.student_id)
 
 
-def update_leave(db: Session, user, leave_id: int, payload: LeaveUpdate) -> dict:
+def update_leave(db: Session, user, leave_id: int, payload: LeaveUpdateIn) -> dict:
     """更新请假记录。"""
     x = get_or_404(db, Leave, leave_id, detail="记录不存在")
     ensure_student_visible(db, user, x.student_id, detail_403="无权修改该请假")

@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from app.audit import audit
 from app.models import Resource
 from app.permissions import resolve_school_id_or_400
-from app.schemas import ResourceCreate
+from app.schemas import ResourceIn
 from app.uploads import ensure_upload_path
 from app.utils import get_or_404, to_dict
 
@@ -18,7 +18,7 @@ def list_resources(db: Session, keyword: str = "") -> dict:
     return {"items": [to_dict(x) for x in rows], "total": len(rows)}
 
 
-def create_resource(db: Session, user, payload: ResourceCreate) -> dict:
+def create_resource(db: Session, user, payload: ResourceIn) -> dict:
     """新增教学资源。"""
     name = payload.name.strip()
     # filepath 来自请求体，落库后即为「上传目录内的相对路径」引用 ⇒ 必须走全项目唯一安全

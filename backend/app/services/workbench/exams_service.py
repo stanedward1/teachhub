@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.audit import audit
 from app.models import Exam
 from app.permissions import resolve_school_id_or_400
-from app.schemas import ExamUpdate
+from app.schemas import ExamUpdateIn
 from app.uploads import (
     resolve_upload_path,
     save_upload,
@@ -71,7 +71,7 @@ def upload_exam(
     return to_dict(x)
 
 
-def update_exam(db: Session, user, exam_id: int, payload: ExamUpdate) -> dict:
+def update_exam(db: Session, user, exam_id: int, payload: ExamUpdateIn) -> dict:
     """更新试卷标题 / 类型。"""
     x = get_or_404(db, Exam, exam_id, detail="试卷不存在")
     data = payload.model_dump(exclude_unset=True)

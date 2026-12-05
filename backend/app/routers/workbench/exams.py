@@ -3,7 +3,7 @@ from fastapi import Depends, File, UploadFile
 from sqlalchemy.orm import Session
 
 from app.routers.workbench._common import dep, get_db, new_router
-from app.schemas import ExamUpdate
+from app.schemas import ExamUpdateIn
 from app.services.workbench import exams_service
 
 router = new_router("试卷")
@@ -32,7 +32,7 @@ def upload_exam(
 
 
 @router.put("/exams/{exam_id}")
-def update_exam(exam_id: int, payload: ExamUpdate, user=Depends(dep), db: Session = Depends(get_db)):
+def update_exam(exam_id: int, payload: ExamUpdateIn, user=Depends(dep), db: Session = Depends(get_db)):
     return exams_service.update_exam(db, user, exam_id, payload)
 
 

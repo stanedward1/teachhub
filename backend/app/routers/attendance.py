@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.deps import get_current_user
 from app.models import User
-from app.schemas import AttendanceCheckin
+from app.schemas import AttendanceCheckinIn
 from app.services import attendance_service
 
 router = APIRouter(prefix="/api", tags=["考勤"])
@@ -23,7 +23,7 @@ def list_attendance(
 
 
 @router.post("/attendance/checkin")
-def checkin(payload: AttendanceCheckin, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def checkin(payload: AttendanceCheckinIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """批量提交点名结果（存在则更新，不存在则新增）。"""
     return attendance_service.checkin(db, user, payload)
 

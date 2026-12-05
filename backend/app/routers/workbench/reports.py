@@ -3,7 +3,7 @@ from fastapi import Depends
 from sqlalchemy.orm import Session
 
 from app.routers.workbench._common import dep, get_current_user, get_db, new_router
-from app.schemas import ReportSave
+from app.schemas import ReportSaveIn
 from app.services.workbench import reports_service
 
 router = new_router("班级周报")
@@ -20,7 +20,7 @@ def list_reports(class_id: int | None = None, user=Depends(get_current_user), db
 
 
 @router.post("/reports")
-def save_report(payload: ReportSave, user=Depends(dep), db: Session = Depends(get_db)):
+def save_report(payload: ReportSaveIn, user=Depends(dep), db: Session = Depends(get_db)):
     return reports_service.save_report(db, user, payload)
 
 

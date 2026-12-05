@@ -18,7 +18,7 @@ from app.database import get_db
 from app.deps import get_current_user
 from app.models import User
 from app.platform_settings import is_registration_allowed
-from app.schemas import LoginRequest, PasswordRequest, RefreshRequest, RegisterRequest
+from app.schemas import LoginIn, PasswordIn, RefreshIn, RegisterIn
 from app.services import auth_service
 
 router = APIRouter(prefix="/api/auth", tags=["认证"])
@@ -57,13 +57,13 @@ public_user = auth_service.public_user
 
 @router.post("/login")
 @limiter.limit(settings.AUTH_LOGIN_RATE_LIMIT)
-def login(request: Request, payload: LoginRequest, db: Session = Depends(get_db)):
+def login(request: Request, payload: LoginIn, db: Session = Depends(get_db)):
     return auth_service.login(db, payload, user_agent=request.headers.get("user-agent"))
 
 
 @router.post("/register")
 @limiter.limit(settings.AUTH_REGISTER_RATE_LIMIT)
-def register(request: Request, payload: RegisterRequest, db: Session = Depends(get_db)):
+def register(request: Request, payload: RegisterIn, db: Session = Depends(get_db)):
     """学生自助注册（仅允许系统中尚不存在「班级+姓名」的学生）。
 
     注册即自动登录，与 `/login` 一致签发 access + refresh 令牌（见
@@ -74,7 +74,7 @@ def register(request: Request, payload: RegisterRequest, db: Session = Depends(g
 
 @router.post("/refresh")
 @limiter.limit(settings.AUTH_REFRESH_RATE_LIMIT)
-def refresh(request: Request, payload: RefreshRequest, db: Session = Depends(get_db)):
+def refresh(request: Request, payload: RefreshIn, db: Session = Depends(get_db)):
     """用刷新令牌换取新的令牌对（一次性轮换），无需鉴权。"""
     return auth_service.refresh(
         db, payload.refresh_token, user_agent=request.headers.get("user-agent")
@@ -83,7 +83,7 @@ def refresh(request: Request, payload: RefreshRequest, db: Session = Depends(get
 
 @router.post("/logout")
 @limiter.limit(settings.AUTH_LOGOUT_RATE_LIMIT)
-def logout(request: Request, payload: RefreshRequest, db: Session = Depends(get_db)):
+def logout(request: Request, payload: RefreshIn, db: Session = Depends(get_db)):
     """撤销刷新令牌（幂等），无需鉴权。
 
     与同组的 login / register / refresh 一致挂限流（阈值见 `app/config.py` 的
@@ -114,7 +114,7 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
 
 @router.put("/password")
 def change_password(
-    payload: PasswordRequest,
+    payload: PasswordIn,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):

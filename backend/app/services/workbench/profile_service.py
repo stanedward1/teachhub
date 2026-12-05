@@ -13,7 +13,7 @@ from app.permissions import (
     is_any_admin,
     is_student_in_teacher_classes,
 )
-from app.schemas import StudentTagCreate
+from app.schemas import StudentTagIn
 from app.services.student_serialization import student_out
 from app.services.student_stats import compute_student_stats
 from app.utils import to_dict
@@ -137,7 +137,7 @@ def get_student_profile(db: Session, user, student_id: int) -> dict:
     }
 
 
-def add_student_tag(db: Session, user, student_id: int, payload: StudentTagCreate) -> dict:
+def add_student_tag(db: Session, user, student_id: int, payload: StudentTagIn) -> dict:
     """为学生新增画像标签。"""
     # 复用返回的 Student 以继承其 school_id（父资源租户归属）
     student = ensure_student_operable(db, student_id)

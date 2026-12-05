@@ -42,10 +42,10 @@ from app.platform_settings import (
     set_global_setting,
 )
 from app.schemas import (
-    AiCredentialSetting,
-    AiCredentialTestSetting,
-    AiGradingSetting,
-    SchoolAiSetting,
+    AiCredentialSettingIn,
+    AiCredentialTestSettingIn,
+    AiGradingSettingIn,
+    SchoolAiSettingIn,
 )
 from app.school_settings import (
     SCHOOL_AI_COMPANION_DAILY_LIMIT_KEY,
@@ -128,7 +128,7 @@ def credential_view(db: Session) -> dict:
     }
 
 
-def set_credential(db: Session, payload: AiCredentialSetting, user: User) -> dict:
+def set_credential(db: Session, payload: AiCredentialSettingIn, user: User) -> dict:
     """保存凭证（新建或更新）。
 
     `api_key` 为空视为「保持原密钥不变」；非空则加密后覆盖。
@@ -187,7 +187,7 @@ def set_credential(db: Session, payload: AiCredentialSetting, user: User) -> dic
 
 
 def test_credential(
-    db: Session, payload: AiCredentialTestSetting | None, user: User
+    db: Session, payload: AiCredentialTestSettingIn | None, user: User
 ) -> dict:
     """连通性测试（发一次最小请求）。
 
@@ -198,7 +198,7 @@ def test_credential(
       表单回填地址、密钥框清空的正是这个形态）；
     - 请求体为空 / 字段缺省（`{}` / `null` / 无 body）→ 读已保存凭证来测试（正常路径）。
 
-    🔴 `payload` 用**全可选**的 `AiCredentialTestSetting`：字段可能为 `None`，
+    🔴 `payload` 用**全可选**的 `AiCredentialTestSettingIn`：字段可能为 `None`，
     判定前必须 `(field or "").strip()`，否则空串/None 会触发 `AttributeError` → 500。
     **不回显密钥**。
     """
@@ -278,7 +278,7 @@ def grading_setting(db: Session) -> dict:
     }
 
 
-def set_grading_setting(db: Session, payload: AiGradingSetting, user: User) -> dict:
+def set_grading_setting(db: Session, payload: AiGradingSettingIn, user: User) -> dict:
     """保存总开关、自动入库开关与限额（写配置与审计同事务）。
 
     `set_global_setting` **只能在平台超管上下文调用**（超管 `school_id` 为 NULL，
@@ -423,7 +423,7 @@ def get_school_ai_setting(db: Session, school_id: int, user: User) -> dict:
     return _school_ai_setting_view(db, school)
 
 
-def set_school_ai_setting(db: Session, school_id: int, payload: SchoolAiSetting, user: User) -> dict:
+def set_school_ai_setting(db: Session, school_id: int, payload: SchoolAiSettingIn, user: User) -> dict:
     """保存校级 AI 能力配置（部分更新三态，写库 + 审计同事务，返回合并视图）。
 
     三态判定（用 `payload.model_fields_set`，勿用 `if not payload.x`）：

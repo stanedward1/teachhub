@@ -1220,7 +1220,7 @@ def add_submission_comment(db: Session, submission_id: int, payload: dict, user:
         raise HTTPException(status_code=400, detail="点评内容不能为空")
     score = payload.get("score")
     if score is not None:
-        # 类型防线：路由层已由 `SubmissionCommentCreate.score: int | None` 收成 422，
+        # 类型防线：路由层已由 `SubmissionCommentIn.score: int | None` 收成 422，
         # 这里再挡一次是因为本函数可被内部直接调用 —— 历史上 `int("abc")` 抛 ValueError
         # 未捕获 ⇒ 500（见 docs/REVIEW-2026-09-25-code-audit.md P2-C）。
         # 注意 `bool` 是 `int` 的子类，必须显式排除，否则 True 会被当成 1 分写库。
@@ -1314,7 +1314,7 @@ def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
     filepath = payload.get("filepath")
     filename = payload.get("filename")
     if filepath:
-        # 第二道防线：路由层已由 `SubmissionCreate` 校验（422），这里兜住内部直调，
+        # 第二道防线：路由层已由 `SubmissionIn` 校验（422），这里兜住内部直调，
         # 保证非法路径**永不落库**（落库即成为重交时的删除目标，见 P0-A）。
         ensure_upload_path(filepath)
         # 归属校验（SEC-03）：路径合法 ≠ 文件是我的。不拦这一步，学生 B 只要把 filepath

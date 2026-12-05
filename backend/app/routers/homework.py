@@ -15,18 +15,18 @@ from app.deps import (
     require_teacher_only,
 )
 from app.schemas import (
-    AiCompanionAsk,
+    AiCompanionAskIn,
     AssignmentCopyIn,
     AssignmentCreateIn,
     AssignmentListOut,
     AssignmentUpdateIn,
     ExcellentCommentIn,
     ExcellentMarkIn,
-    GroupRenameCreate,
-    PeerReviewAssignCreate,
-    PeerReviewSubmitCreate,
-    SubmissionCommentCreate,
-    SubmissionCreate,
+    GroupRenameIn,
+    PeerReviewAssignIn,
+    PeerReviewSubmitIn,
+    SubmissionCommentIn,
+    SubmissionIn,
 )
 from app.services import ai_analysis as ai_analysis_service
 from app.services import ai_companion, ai_companion_teacher, group_service, homework_service
@@ -198,7 +198,7 @@ def ai_grade_submission(
 @router.post("/submissions/{submission_id}/comments")
 def add_submission_comment(
     submission_id: int,
-    payload: SubmissionCommentCreate,
+    payload: SubmissionCommentIn,
     user=Depends(require_teacher),
     db: Session = Depends(get_db),
 ):
@@ -222,7 +222,7 @@ def delete_submission_comment(
 @router.post("/assignments/{assignment_id}/submissions")
 def submit(
     assignment_id: int,
-    payload: SubmissionCreate,
+    payload: SubmissionIn,
     user=Depends(require_student),
     db: Session = Depends(get_db),
 ):
@@ -291,7 +291,7 @@ def add_comment(
 @router.post("/assignments/{assignment_id}/peer-reviews")
 def assign_peer_reviews(
     assignment_id: int,
-    payload: PeerReviewAssignCreate,
+    payload: PeerReviewAssignIn,
     user=Depends(require_teacher),
     db: Session = Depends(get_db),
 ):
@@ -344,7 +344,7 @@ def my_peer_reviews(user=Depends(require_student), db: Session = Depends(get_db)
 @router.post("/peer-reviews/{peer_review_id}/submit")
 def submit_peer_review(
     peer_review_id: int,
-    payload: PeerReviewSubmitCreate,
+    payload: PeerReviewSubmitIn,
     user=Depends(require_student),
     db: Session = Depends(get_db),
 ):
@@ -389,7 +389,7 @@ def my_group(
 @router.put("/assignments/{assignment_id}/group/rename")
 def rename_group(
     assignment_id: int,
-    payload: GroupRenameCreate,
+    payload: GroupRenameIn,
     user=Depends(require_student),
     db: Session = Depends(get_db),
 ):
@@ -402,7 +402,7 @@ def rename_group(
 def teacher_rename_group(
     assignment_id: int,
     group_id: int,
-    payload: GroupRenameCreate,
+    payload: GroupRenameIn,
     user=Depends(require_teacher),
     db: Session = Depends(get_db),
 ):
@@ -435,7 +435,7 @@ def assignment_groups(
 @router.post("/assignments/{assignment_id}/companion/ask")
 def companion_ask(
     assignment_id: int,
-    payload: AiCompanionAsk,
+    payload: AiCompanionAskIn,
     user=Depends(require_student),
     db: Session = Depends(get_db),
 ):
@@ -446,7 +446,7 @@ def companion_ask(
     越权（非本班作业）⇒ 403；开关关闭 ⇒ 403；额度尽 ⇒ 429；无凭证 ⇒ 503；
     模型失败 ⇒ 502（超时 / 截断差异化文案，由 service 抛 HTTPException）。
     """
-    # 🔴 body 走 AiCompanionAsk schema（question: str | None = None，无长度约束）：
+    # 🔴 body 走 AiCompanionAskIn schema（question: str | None = None，无长度约束）：
     # 字段缺省/空值仍落 service 层 400（口径不变）；非字符串（int/bool）由 Pydantic
     # 422 拦截 —— 裸 dict 时代会在 service 层 .strip()/len() 上 500。
     return ai_companion.ask(db, assignment_id, payload.question, user)

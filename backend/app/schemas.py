@@ -30,14 +30,14 @@ def _reject_bool(value, message: str = "必须是数字"):
     return value
 
 
-class LoginRequest(BaseModel):
+class LoginIn(BaseModel):
     username: str = Field(..., min_length=1, description="教师=用户名，学生=姓名")
     password: str = Field(..., min_length=1, description="密码")
     class_id: int | None = Field(None, description="学生登录时的班级 ID")
     school_id: int | None = Field(None, description="学校 ID（教师/学校管理员/学生登录必填）")
 
 
-class RegisterRequest(BaseModel):
+class RegisterIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=50, description="学生姓名（作为用户名）")
     # 去掉「默认 123456」：密码必须显式传入（缺省改为 422，不再静默使用弱口令）。
     # 强度不在 schema 层拒绝，而由 auth_service.register 复用 validate_password_strength
@@ -71,13 +71,13 @@ class RegisterRequest(BaseModel):
         return value
 
 
-class PasswordRequest(BaseModel):
+class PasswordIn(BaseModel):
     old_password: str
     # 密码强度由 security.validate_password_strength 校验（至少8位+字母+数字）
     new_password: str = Field(..., min_length=1, max_length=50)
 
 
-class RegistrationSetting(BaseModel):
+class RegistrationSettingIn(BaseModel):
     """平台级「学生自助注册」总开关请求体（平台超管）。
 
     allow_registration=True 开放注册；False 关闭注册（登录页隐藏入口 + 后端拒绝注册）。
@@ -86,7 +86,7 @@ class RegistrationSetting(BaseModel):
     allow_registration: bool = Field(..., description="是否开放学生自助注册")
 
 
-class StudentDeviceSetting(BaseModel):
+class StudentDeviceSettingIn(BaseModel):
     """平台级「学生单设备在线」开关请求体（平台超管）。
 
     student_single_device=True 时，学生每次登录都会作废该账号此前的全部会话
@@ -97,7 +97,7 @@ class StudentDeviceSetting(BaseModel):
     student_single_device: bool = Field(..., description="是否限制学生单设备在线")
 
 
-class StudentBatchPassword(BaseModel):
+class StudentBatchPasswordIn(BaseModel):
     """学生批量改密请求体。
 
     与单个改密（`PUT /api/students/{id}/password`）语义一致：
@@ -112,7 +112,7 @@ class StudentBatchPassword(BaseModel):
     password: str | None = Field(None, max_length=50, description="新密码；留空则重置为 123456")
 
 
-class AiCredentialSetting(BaseModel):
+class AiCredentialSettingIn(BaseModel):
     """平台级 AI 服务凭证请求体（平台超管）。
 
     只写不回显：`api_key` 留空表示「保持原密钥不变」，读接口永远只返回掩码。
@@ -128,15 +128,15 @@ class AiCredentialSetting(BaseModel):
     enabled: bool = Field(True, description="该凭证是否启用")
 
 
-class AiCredentialTestSetting(BaseModel):
+class AiCredentialTestSettingIn(BaseModel):
     """AI 凭证**连通性测试**请求体（全部可选；仅 `/admin/platform/ai-credential/test` 使用）。
 
-    与保存用的 `AiCredentialSetting` **字段同名、`max_length` 同约束**，但**全部可省**：
+    与保存用的 `AiCredentialSettingIn` **字段同名、`max_length` 同约束**，但**全部可省**：
     - `base_url` + `model` **同时非空** ⇒ 走「未保存配置试连」（必须自带 `api_key`，
       绝不把已保存密钥发往自定义地址 —— 防密钥外泄 / SSRF）；
     - 全省略（``{}`` / ``null`` / 无 body）⇒ 回退**已保存**凭证。
 
-    🔴 保存用的 `AiCredentialSetting` **必填校验一个字不改**：`PUT .../ai-credential`
+    🔴 保存用的 `AiCredentialSettingIn` **必填校验一个字不改**：`PUT .../ai-credential`
     传 ``{}`` 仍必须 422（否则保存路径会被「无 base_url/model」的脏数据击穿）。
     ⚠️ 本 schema **不带** `min_length=1`：空串按「未提供」处理（由 service 的
     `.strip()` 判定），而不是 422 —— 测试端点的语义是「省略即回退」，不是「校验」。
@@ -150,7 +150,7 @@ class AiCredentialTestSetting(BaseModel):
     enabled: bool | None = Field(None, description="与保存体同名（测试场景不使用）")
 
 
-class AiGradingSetting(BaseModel):
+class AiGradingSettingIn(BaseModel):
     """平台级 AI 批改 / 学伴开关请求体（平台超管）。
 
     总开关为**平台级**（无按校粒度），因此 `daily_limit` 是唯一的成本刹车。
@@ -176,13 +176,13 @@ class AiGradingSetting(BaseModel):
     # 二者**叠加生效（双闸门）**。
     # ⚠️ 风格取舍（设计 §5.3）：本字段**跟随既有 `companion_daily_limit` 的 `ge/le` 风格**
     # （带等价默认值 20）。硬约束 #3「不加 ge/le」针对**新增写接口**，本 schema 是既有的
-    # `AiGradingSetting`，为不与既有字段冲突而保持一致；带默认值保住「字段缺省仍 200」。
+    # `AiGradingSettingIn`，为不与既有字段冲突而保持一致；带默认值保住「字段缺省仍 200」。
     companion_per_student_daily_limit: int = Field(
         20, ge=1, le=100000, description="每个学生的 AI 学伴每日次数上限（与平台池 companion_daily_limit 不同）"
     )
 
 
-class SchoolAiSetting(BaseModel):
+class SchoolAiSettingIn(BaseModel):
     """校级 AI 能力配置请求体（平台超管专用，docs/DESIGN-AI校级能力.md §3 D5 / T04）。
 
     **部分更新三态语义**（判定必须用 `model_fields_set`，禁止 `if not body.x` ——
@@ -195,7 +195,7 @@ class SchoolAiSetting(BaseModel):
     🔴 铁律 #3：4 个字段全部带等价默认值 `None` ⇒ 空 body `{}` 也 200 且零变化；
     数值字段**不加 `ge`/`le`** —— 显式传入的数值（含 **bool 排除**：`bool` 是
     `int` 子类）在 service 层手工校验（负数 ⇒ 400，见 `ai_admin_service.set_school_ai_setting`）。
-    既有的 `AiGradingSetting` 带 `ge/le` 是历史风格，本 schema 不跟随。
+    既有的 `AiGradingSettingIn` 带 `ge/le` 是历史风格，本 schema 不跟随。
     """
 
     grading_enabled: bool | None = Field(None, description="本校 AI 批改开关；null=清除覆盖（跟随平台闸）")
@@ -210,7 +210,7 @@ class SchoolAiSetting(BaseModel):
         return _reject_bool(v, "每日调用次数上限不能是布尔值，请传非负整数")
 
 
-class AiCompanionAsk(BaseModel):
+class AiCompanionAskIn(BaseModel):
     """AI 学伴提问请求体（学生）。
 
     🔴 只接受 `question` 一个字段 —— 题干 / 历史 / 开关**一律由服务端自取**（D2），
@@ -227,7 +227,7 @@ class AiCompanionAsk(BaseModel):
 # ============ 成绩 ============
 # 分数上下界取 `app.constants.SCORE_MIN/SCORE_MAX`（唯一真源，与统计分段共用同一区间）。
 # ⚠️ 此前这里是裸 `le=150`，而统计分段只覆盖 0-100 ⇒ 105/120 分能入库却在看板消失（RBT-37）。
-class ScoreCreate(BaseModel):
+class ScoreIn(BaseModel):
     student_id: int = Field(..., gt=0)
     subject: str = Field("未分类", max_length=50)
     score: float = Field(..., ge=SCORE_MIN, le=SCORE_MAX)
@@ -235,7 +235,7 @@ class ScoreCreate(BaseModel):
     exam_name: str | None = Field(None, max_length=100)
 
 
-class ScoreUpdate(BaseModel):
+class ScoreUpdateIn(BaseModel):
     student_id: int | None = Field(None, gt=0)
     subject: str | None = Field(None, max_length=50)
     score: float | None = Field(None, ge=SCORE_MIN, le=SCORE_MAX)
@@ -254,9 +254,9 @@ def _check_leave_status(v: str | None) -> str | None:
     return v
 
 
-class LeaveCreate(BaseModel):
+class LeaveIn(BaseModel):
     student_id: int = Field(..., gt=0)
-    # 列宽 String(255)：与 StudentUpdate 同理（RBT-80），超长在 MySQL 会变成 500
+    # 列宽 String(255)：与 StudentUpdateIn 同理（RBT-80），超长在 MySQL 会变成 500
     reason: str | None = Field(None, max_length=255)
     start_date: str | None = None
     end_date: str | None = None
@@ -269,7 +269,7 @@ class LeaveCreate(BaseModel):
         return _check_leave_status(v)
 
 
-class LeaveUpdate(BaseModel):
+class LeaveUpdateIn(BaseModel):
     reason: str | None = None
     start_date: str | None = None
     end_date: str | None = None
@@ -283,7 +283,7 @@ class LeaveUpdate(BaseModel):
 
 
 # ============ 学生 ============
-class StudentCreate(BaseModel):
+class StudentIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=50)
     student_no: str = Field(..., min_length=1, max_length=50)
     class_id: int | None = None
@@ -297,10 +297,10 @@ class StudentCreate(BaseModel):
     is_dropped_out: bool = False
 
 
-class StudentUpdate(BaseModel):
+class StudentUpdateIn(BaseModel):
     """学生信息编辑请求体（`PUT /api/students/{id}`）。
 
-    🔴 **`max_length` 必须与列宽一一对齐**（RBT-80）：创建侧 `StudentCreate` 早有限制、
+    🔴 **`max_length` 必须与列宽一一对齐**（RBT-80）：创建侧 `StudentIn` 早有限制、
     编辑侧原先全是裸类型，于是「改名传 200 字」→ Pydantic 放行 → MySQL 在
     `STRICT_TRANS_TABLES` 下抛 `DataError` → 全局兜底成 **500**，而 SQLite 不校验长度，
     所以测试永远是绿的。下面每个 `max_length` 都对应 `models/school.py` 的一个列宽：
@@ -342,27 +342,27 @@ class StudentUpdate(BaseModel):
 
 
 # ============ 班级日志 ============
-class WorkLogCreate(BaseModel):
+class WorkLogIn(BaseModel):
     date: str | None = None
     content: str = ""
     # 学校级归属：平台超管必须显式指定；教师/校管由服务层忽略并取自身 school_id
     school_id: int | None = Field(None, description="归属学校 ID（仅平台超管需要）")
 
 
-class ReturnRecordCreate(BaseModel):
+class ReturnRecordIn(BaseModel):
     student_id: int = Field(..., gt=0)
     return_date: str | None = None
     reason: str | None = None
     note: str | None = None
 
 
-class TalkCreate(BaseModel):
+class TalkIn(BaseModel):
     student_id: int = Field(..., gt=0)
     content: str = ""
     images: list[str] | None = None
 
 
-class PerformanceCreate(BaseModel):
+class PerformanceIn(BaseModel):
     """学生表现登记请求体（`POST /api/performances`）。
 
     字段全部可选并带**等价默认值**，保持「缺省仍返回 200」的既有语义；
@@ -386,7 +386,7 @@ class PerformanceCreate(BaseModel):
 
 
 # ============ 家校沟通 ============
-class CommunicationCreate(BaseModel):
+class CommunicationIn(BaseModel):
     student_id: int = Field(..., gt=0, description="学生 ID")
     method: str = Field("电话", max_length=20, description="沟通方式：电话/微信/面谈/其他")
     content: str = Field("", description="沟通内容（支持 Markdown 图文混排）")
@@ -394,10 +394,10 @@ class CommunicationCreate(BaseModel):
 
 
 # ============ 教学资源 ============
-class ResourceCreate(BaseModel):
+class ResourceIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=200, description="资源名称")
     category: str = Field("其他", max_length=50)
-    # 列宽 filename(255) / filepath(500)：与 StudentUpdate 同理（RBT-80）
+    # 列宽 filename(255) / filepath(500)：与 StudentUpdateIn 同理（RBT-80）
     filename: str | None = Field(None, max_length=255)
     filepath: str | None = Field(None, max_length=500)
     # 学校级实体归属：平台超管必须显式指定；教师/校管由服务层忽略并取自身 school_id
@@ -405,20 +405,20 @@ class ResourceCreate(BaseModel):
 
 
 # ============ 试卷 ============
-class ExamUpdate(BaseModel):
+class ExamUpdateIn(BaseModel):
     title: str | None = Field(None, max_length=200)
     exam_type: str | None = Field(None, max_length=50)
 
 
 # ============ 座位表 ============
-class SeatSave(BaseModel):
+class SeatSaveIn(BaseModel):
     class_id: int = Field(..., gt=0, description="班级 ID")
     layout: list = Field(default_factory=list, description="座位布局二维数组")
     columns: int = Field(6, ge=1, le=20)
 
 
 # ============ 周报 ============
-class ReportSave(BaseModel):
+class ReportSaveIn(BaseModel):
     id: int | None = Field(None, description="周报 ID，传入则更新，否则新建")
     title: str = Field(..., min_length=1, max_length=200)
     class_id: int | None = None
@@ -429,25 +429,25 @@ class ReportSave(BaseModel):
 
 
 # ============ 学生标签 ============
-class StudentTagCreate(BaseModel):
+class StudentTagIn(BaseModel):
     tag: str = Field(..., min_length=1, max_length=50, description="标签文本")
     category: str = Field("自定义", max_length=20, description="学业/品德/技能/自定义")
 
 
 # ============ 考勤 ============
-class AttendanceRecord(BaseModel):
+class AttendanceRecordIn(BaseModel):
     student_id: int = Field(..., gt=0)
     status: str = "出勤"
 
 
-class AttendanceCheckin(BaseModel):
+class AttendanceCheckinIn(BaseModel):
     class_id: int = Field(..., gt=0)
     date: str = Field(..., min_length=1)
-    records: list[AttendanceRecord] = Field(default_factory=list)
+    records: list[AttendanceRecordIn] = Field(default_factory=list)
 
 
 # ============ 作业提交 ============
-class SubmissionCreate(BaseModel):
+class SubmissionIn(BaseModel):
     """学生提交作业请求体（`POST /api/homework/assignments/{id}/submissions`）。
 
     原先路由用裸 `payload: dict`，带来两个问题（见
@@ -480,7 +480,7 @@ class SubmissionCreate(BaseModel):
         return v
 
 
-class SubmissionCommentCreate(BaseModel):
+class SubmissionCommentIn(BaseModel):
     """教师作业点评请求体（`POST /api/homework/submissions/{id}/comments`）。
 
     字段可选并带**等价默认值**，保持「缺省仍可提交、由服务层判空返回 400」的语义；
@@ -497,7 +497,7 @@ class SubmissionCommentCreate(BaseModel):
 # comment 长度上限）由 service 层判定，报错文案不重叠。
 # 常量唯一真源见 app.constants.PEER_REVIEW_*（约定 6），这里只引用默认值。
 
-class PeerReviewAssignCreate(BaseModel):
+class PeerReviewAssignIn(BaseModel):
     """教师发起互评分配请求体（`POST /api/homework/assignments/{id}/peer-reviews`）。
 
     `n` 缺省取 `PEER_REVIEW_N_DEFAULT`（3）；范围 2~5 由 service 层校验（非法 400），
@@ -515,10 +515,10 @@ class PeerReviewAssignCreate(BaseModel):
         return _reject_bool(value, "互评份数不能是布尔值")
 
 
-class PeerReviewSubmitCreate(BaseModel):
+class PeerReviewSubmitIn(BaseModel):
     """学生提交互评请求体（`POST /api/homework/peer-reviews/{id}/submit`）。
 
-    - `score` 必填但缺省为 None：由 service 层判空返回 400（口径同 `SubmissionCommentCreate.score`）；
+    - `score` 必填但缺省为 None：由 service 层判空返回 400（口径同 `SubmissionCommentIn.score`）；
       越界值由 service 层 `_clamp_peer_score` 钳到 0~100 入库（不报错）。
     - `comment` 可选，≤1000 字由 service 层拦截（对齐 WorkComment 口径）。
     """
@@ -532,7 +532,7 @@ class PeerReviewSubmitCreate(BaseModel):
         return _reject_bool(value, "评分必须是数字")
 
 
-class GroupRenameCreate(BaseModel):
+class GroupRenameIn(BaseModel):
     """学生修改组名请求体（`PUT /api/homework/assignments/{id}/group/rename`）。
 
     docs/ARCH-2026-11-29-GROUPS.md §7 共享知识 3：组名非法（空 / 超 20 字）= 400、
@@ -666,7 +666,7 @@ class _ReadOut(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
 
-class StudentRow(_ReadOut):
+class StudentOut(_ReadOut):
     """学生列表的一行（`students_service` → `student_serialization.students_out`）。"""
     id: int | None = None
     school_id: int | None = None
@@ -689,11 +689,11 @@ class StudentRow(_ReadOut):
 
 
 class StudentListOut(_ReadOut):
-    items: list[StudentRow] = Field(default_factory=list)
+    items: list[StudentOut] = Field(default_factory=list)
     total: int = 0
 
 
-class ClassroomRow(_ReadOut):
+class ClassroomOut(_ReadOut):
     """班级列表的一行（`students_service.list_classrooms`）。"""
     id: int | None = None
     school_id: int | None = None
@@ -710,11 +710,11 @@ class ClassroomRow(_ReadOut):
 
 
 class ClassroomListOut(_ReadOut):
-    items: list[ClassroomRow] = Field(default_factory=list)
+    items: list[ClassroomOut] = Field(default_factory=list)
     total: int = 0
 
 
-class AssignmentRow(_ReadOut):
+class AssignmentOut(_ReadOut):
     """作业列表的一行（`homework_service.list_assignments`）。
 
     `my_submitted` 仅学生角色出现，因此必须可选 —— 声明成必填会让教师端列表 500。
@@ -729,7 +729,7 @@ class AssignmentRow(_ReadOut):
     school_id: int | None = None
     short_name: str | None = None
     # 作品互评份数（NULL=未开启互评，2~5）：models.homework.Assignment 新增列，
-    # 🔴 必须在此声明 —— AssignmentRow 走 extra="ignore"，漏声明会被静默丢弃，
+    # 🔴 必须在此声明 —— AssignmentOut 走 extra="ignore"，漏声明会被静默丢弃，
     # 契约审计（test_audit_2026_11_04_r6 双向一致用例）会红。
     peer_review_n: int | None = None
     # 分组种子（docs/ARCH-2026-11-29-GROUPS.md，NULL=未启用分组）：同上必须声明，
@@ -746,12 +746,12 @@ class AssignmentRow(_ReadOut):
 
 
 class AssignmentListOut(_ReadOut):
-    items: list[AssignmentRow] = Field(default_factory=list)
+    items: list[AssignmentOut] = Field(default_factory=list)
     total: int = 0
 
 
 # ============ 刷新令牌（F3） ============
-class RefreshRequest(BaseModel):
+class RefreshIn(BaseModel):
     """刷新 / 登出请求体：携带登录或刷新接口返回的长期刷新令牌。
 
     不加最小长度约束：空串 / 无效令牌统一走「按 hash 未命中 → 401」分支，
@@ -889,10 +889,13 @@ class RestoreIn(BaseModel):
 # 🔴 路由侧一律 ``payload.model_dump(exclude_unset=True)`` 传 service：
 # 「键存在 vs 缺失」「显式 null vs 缺失」语义由此保留（复制任务的
 # ``"deadline" in payload``、班级更新 ``"teacher_id" in payload`` 清空语义均靠它）。
-# 🔴 id 类字段声明 ``int | str``：Pydantic v2 lax 把 ``True`` 强转 ``1``（bool 是
-# int 子类，见 _reject_bool docstring），bool 会穿透到 service 既有的
-# ``isinstance(x, bool)`` 400 拦截——行为与裸 dict 时代完全一致；数字字符串
-# "5" 会被归一成 5（落库口径更稳）。
+# 🔴 id 类字段声明 ``int | str``——实测语义（pydantic 2.9.2 探针，2026-12-05 B 评审勘误）：
+# lax 模式把 ``True`` 强转 ``1``（bool 是 int 子类）——强转后**不再是 bool**，
+# service 的 ``isinstance(x, bool)`` 检查不会命中：bool 入参按数值 1 继续走，
+# 由后续业务防线（目标班级不存在/权限/与源班相同）拦截，**与裸 dict 时代
+# （isinstance 400）不同**；数字字符串 ``"5"`` **保留 str**（union 不归一），
+# 由 service 的 ``int()`` 归一。service 的 isinstance/int() 防线**不是死代码**
+# ——它们是 service 被内部直调时的防线，勿删。
 
 
 class AssignmentCreateIn(BaseModel):

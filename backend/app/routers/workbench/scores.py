@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.constants import DEFAULT_PAGE_SIZE
 from app.routers.workbench._common import dep, get_current_user, get_db, new_router
-from app.schemas import ScoreCreate, ScoreOut, ScoreUpdate
+from app.schemas import ScoreIn, ScoreOut, ScoreUpdateIn
 from app.services.workbench import scores_service
 
 router = new_router("成绩")
@@ -41,12 +41,12 @@ def score_analysis(
 
 
 @router.post("/scores", response_model=ScoreOut)
-def create_score(payload: ScoreCreate, user=Depends(get_current_user), db: Session = Depends(get_db)):
+def create_score(payload: ScoreIn, user=Depends(get_current_user), db: Session = Depends(get_db)):
     return scores_service.create_score(db, user, payload)
 
 
 @router.put("/scores/{score_id}", response_model=ScoreOut)
-def update_score(score_id: int, payload: ScoreUpdate, user=Depends(get_current_user), db: Session = Depends(get_db)):
+def update_score(score_id: int, payload: ScoreUpdateIn, user=Depends(get_current_user), db: Session = Depends(get_db)):
     return scores_service.update_score(db, user, score_id, payload)
 
 

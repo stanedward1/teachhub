@@ -163,7 +163,7 @@ def clamp_score(value, lo: float = 0.0, hi: float = 100.0) -> float:
 def clamp_points(value) -> int:
     """把单条表现积分钳制到 :data:`POINTS_PER_RECORD_MIN` ~ ``..._MAX``（RBT-82）。
 
-    为什么钳在**服务层**而不是 schema 层：`PerformanceCreate` 的 `points` 允许缺省
+    为什么钳在**服务层**而不是 schema 层：`PerformanceIn` 的 `points` 允许缺省
     （留空按类型默认 +1 / -1），加 `ge/le` 会把「缺省仍 200」的既有语义改掉；
     而真正的危害是**值域**——教师可录 ±21 亿，直接污染 `sum(Performance.points)`
     的班级积分排名（排行条被一条记录拉满，几万条正常记录都修不回来）。

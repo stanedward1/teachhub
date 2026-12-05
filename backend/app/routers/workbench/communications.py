@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.constants import DEFAULT_PAGE_SIZE
 from app.routers.workbench._common import get_current_user, get_db, new_router
-from app.schemas import CommunicationCreate, CommunicationOut
+from app.schemas import CommunicationIn, CommunicationOut
 from app.services.workbench import communications_service
 
 router = new_router("家校沟通")
@@ -18,7 +18,7 @@ def list_communications(page: int = 1, page_size: int = DEFAULT_PAGE_SIZE, stude
 
 
 @router.post("/communications", response_model=CommunicationOut)
-def create_communication(payload: CommunicationCreate, user=Depends(get_current_user), db: Session = Depends(get_db)):
+def create_communication(payload: CommunicationIn, user=Depends(get_current_user), db: Session = Depends(get_db)):
     return communications_service.create_communication(db, user, payload)
 
 

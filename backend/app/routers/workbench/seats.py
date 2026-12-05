@@ -3,7 +3,7 @@ from fastapi import Depends
 from sqlalchemy.orm import Session
 
 from app.routers.workbench._common import get_current_user, get_db, new_router
-from app.schemas import SeatSave
+from app.schemas import SeatSaveIn
 from app.services.workbench import seats_service
 
 router = new_router("座位表")
@@ -15,5 +15,5 @@ def get_seat(class_id: int, user=Depends(get_current_user), db: Session = Depend
 
 
 @router.put("/seats")
-def save_seat(payload: SeatSave, user=Depends(get_current_user), db: Session = Depends(get_db)):
+def save_seat(payload: SeatSaveIn, user=Depends(get_current_user), db: Session = Depends(get_db)):
     return seats_service.save_seat(db, user, payload)

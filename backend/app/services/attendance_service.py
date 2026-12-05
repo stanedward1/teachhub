@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.audit import audit
 from app.models import Attendance, Student, User
 from app.permissions import ensure_class_operable, ensure_class_owner_or_admin
-from app.schemas import AttendanceCheckin
+from app.schemas import AttendanceCheckinIn
 from app.utils import parse_date_or_400
 
 logger = logging.getLogger("teachhub.attendance")
@@ -44,7 +44,7 @@ def list_attendance(db: Session, user: User, class_id: int, date: str) -> dict:
     return {"items": items, "total": len(items), "class_id": class_id, "date": date}
 
 
-def checkin(db: Session, user: User, payload: AttendanceCheckin) -> dict:
+def checkin(db: Session, user: User, payload: AttendanceCheckinIn) -> dict:
     """批量提交点名结果（存在则更新，不存在则新增）。"""
     class_id = payload.class_id
     date = (payload.date or "").strip()

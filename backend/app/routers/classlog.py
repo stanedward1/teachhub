@@ -12,20 +12,20 @@ from app.deps import require_teacher, get_current_user
 from app.models import ClassPlan, TeacherPlan, User
 from app.schemas import (
     ActivityCreateIn,
-    PerformanceCreate,
+    PerformanceIn,
     PerformanceOut,
     PlanCreateIn,
     PlanUpdateIn,
-    ReturnRecordCreate,
+    ReturnRecordIn,
     ReturnRecordOut,
     ScheduleCreateIn,
     ScheduleUpdateIn,
     StudentCommentCreateIn,
     StudentCommentOut,
     StudentCommentUpdateIn,
-    TalkCreate,
+    TalkIn,
     TalkOut,
-    WorkLogCreate,
+    WorkLogIn,
     WorkLogUpdateIn,
 )
 from app.services import classlog_service
@@ -42,7 +42,7 @@ def list_work_logs(page: int = 1, page_size: int = DEFAULT_PAGE_SIZE, order: str
 
 
 @router.post("/work-logs")
-def create_work_log(payload: WorkLogCreate, user=Depends(dep), db: Session = Depends(get_db)):
+def create_work_log(payload: WorkLogIn, user=Depends(dep), db: Session = Depends(get_db)):
     return classlog_service.create_work_log(db, user, payload)
 
 
@@ -123,7 +123,7 @@ def list_talks(page: int = 1, page_size: int = DEFAULT_PAGE_SIZE, student_id: in
 
 
 @router.post("/talks", response_model=TalkOut)
-def create_talk(payload: TalkCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def create_talk(payload: TalkIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.create_talk(db, payload, user)
 
 
@@ -139,7 +139,7 @@ def list_return_records(page: int = 1, page_size: int = DEFAULT_PAGE_SIZE, stude
 
 
 @router.post("/return-records", response_model=ReturnRecordOut)
-def create_return_record(payload: ReturnRecordCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def create_return_record(payload: ReturnRecordIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.create_return_record(db, payload, user)
 
 
@@ -162,7 +162,7 @@ def summarize_performances(student_id: int | None = None, class_id: int | None =
 
 
 @router.post("/performances", response_model=PerformanceOut)
-def create_performance(payload: PerformanceCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def create_performance(payload: PerformanceIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     # 用请求模型做类型校验（points 非数字 → 422），再转 dict 交服务层，
     # 保持服务层 `.get(...)` 的既有取值语义不变。
     return classlog_service.create_performance(db, payload.model_dump(), user)

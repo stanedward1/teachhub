@@ -18,11 +18,11 @@ from app.schemas import (
     SchoolCreateIn,
     SchoolStatusIn,
     SchoolUpdateIn,
-    StudentBatchPassword,
-    StudentCreate,
+    StudentBatchPasswordIn,
+    StudentIn,
     StudentListOut,
     StudentPasswordResetIn,
-    StudentUpdate,
+    StudentUpdateIn,
 )
 from app.services import students_service
 
@@ -124,12 +124,12 @@ def list_students(
 
 
 @router.post("/students")
-def create_student(payload: StudentCreate, user: User = Depends(require_teacher), db: Session = Depends(get_db)):
+def create_student(payload: StudentIn, user: User = Depends(require_teacher), db: Session = Depends(get_db)):
     return students_service.create_student(db, user, payload)
 
 
 @router.put("/students/{student_id}")
-def update_student(student_id: int, payload: StudentUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def update_student(student_id: int, payload: StudentUpdateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return students_service.update_student(db, user, student_id, payload)
 
 
@@ -146,7 +146,7 @@ def reset_student_password(student_id: int, payload: StudentPasswordResetIn, use
 
 @router.put("/students/password/batch")
 def batch_reset_student_passwords(
-    payload: StudentBatchPassword,
+    payload: StudentBatchPasswordIn,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
