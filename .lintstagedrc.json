@@ -1,0 +1,6 @@
+{
+  "frontend/src/**/*.{js,vue}": [
+    "frontend/node_modules/.bin/eslint --config frontend/eslint.config.js --fix",
+    "frontend/node_modules/.bin/prettier --write"
+  ]
+}

@@ -1,0 +1,2 @@
+# 保证 git hooks 使用 LF，避免 Windows（core.autocrlf=true）下 CRLF 破坏 hook 执行
+.husky/* text eol=lf
