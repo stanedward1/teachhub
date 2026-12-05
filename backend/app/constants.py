@@ -82,7 +82,7 @@ PEER_REVIEW_N_DEFAULT = 3
 PEER_REVIEW_N_MIN = 2
 PEER_REVIEW_N_MAX = 5
 
-# 互评评语长度上限（对齐 WorkComment 的 _WORK_COMMENT_MAX_CHARS=1000 口径）。
+# 互评评语长度上限（对齐优秀作品侧 excellent_service._WORK_COMMENT_MAX_CHARS=1000 口径）。
 # `peer_reviews.comment` 是 Text（库层无上限），由 service 层在写入前拦截。
 PEER_REVIEW_COMMENT_MAX_CHARS = 1000
 

@@ -21,20 +21,19 @@
 - ``display_score_rows``：展示层分数合成**唯一入口**（终评→AI→未评分 /
   未提交单独标记，D7/D9 口径真源）—— 分数段分布与小组总览两条管线的
   合成规则此前各写一份，口径演进漏一处＝同一学生两个页面分数不一样。
+
+2026-12-05 起本模块有**唯一**的业务 service 依赖：``ai_grading``（AI 结果行
+读取原语 results_map 的属主——``submission_id`` 全局唯一键跳过租户过滤的
+口径收口在那里）；``ai_grading`` 自身不 import 任何业务 service，依赖链
+仍然无环。除此之外本模块保持中立。
 """
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.models import (
-    AiGradingResult,
-    Assignment,
-    Student,
-    Submission,
-    SubmissionComment,
-    User,
-)
+from app.models import Assignment, Student, Submission, SubmissionComment, User
 from app.models.ai import STATUS_SUCCESS
 from app.permissions import get_student_by_account, is_teacher_class_owner
+from app.services import ai_grading
 
 
 # ---------------- 教师侧作业访问判据 ----------------
@@ -113,20 +112,15 @@ def _ai_score_map(db: Session, sub_by_student: dict) -> dict[int, int]:
 
     🔴 只有 status=success 且 score 非空才算「有效 AI 分」：pending（批改中）/ failed
     （失败，error 里可能有中间分）都不得当作成绩参与分段与展示（2026-10-11 契约修复）。
+    🔴 读取走 ``ai_grading.results_map``（全局唯一键跳过租户过滤的唯一原语）：
+    归属异常的历史行也要可见，否则「明明批过、这里却没分」与进度/列表口径分裂。
     """
     if not sub_by_student:
         return {}
-    ai_rows = (
-        db.query(AiGradingResult.submission_id, AiGradingResult.score)
-        .execution_options(skip_tenant_filter=True)
-        .filter(
-            AiGradingResult.submission_id.in_(sub_by_student.values()),
-            AiGradingResult.status == STATUS_SUCCESS,
-            AiGradingResult.score.isnot(None),
-        )
-        .all()
+    rows = ai_grading.results_map(
+        db, sub_by_student.values(), status=STATUS_SUCCESS
     )
-    return {sub_id: score for sub_id, score in ai_rows}
+    return {sid: row.score for sid, row in rows.items() if row.score is not None}
 
 
 # ---------------- 展示层分数合成（唯一入口） ----------------

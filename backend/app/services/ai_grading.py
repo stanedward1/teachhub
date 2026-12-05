@@ -38,7 +38,6 @@ from app.models import (
     AiUsageDaily,
     AiUsageDailySchool,
     Assignment,
-    ExcellentWork,
     Submission,
     User,
 )
@@ -60,6 +59,7 @@ from app.services.ai_attachments import (
     extract_inline_images,
 )
 from app.services.ai_client import AiClientError, chat_completion
+from app.services.excellent_service import create_excellent, find_of_submission
 from app.tenant import tenant_scope
 from app.utils import db_today as _db_today
 
@@ -443,6 +443,63 @@ def can_grade(db: Session, school_id: int | None = None) -> tuple[bool, str]:
     return True, ""
 
 
+# ---------------- 结果行读取原语（全局唯一键，一律跳过租户过滤） ----------------
+# 🔴 `ai_grading_results.submission_id` 是**全局唯一**键，结果行的身份与租户无关；
+# 归属异常（`school_id` 为 NULL / 异校）的历史行也必须读得到。此前「skip_tenant_filter +
+# 一段同义注释」在 4 个模块 8 个查询点各手写一份，`progress_for_submissions` 漏加导致
+# 「进度聚合把脏归属行藏成 ungraded → finished=true 停止轮询，而列表 `_ai_status_map`
+# 却显示已批改」的两套口径。现收敛为本节三个原语：**查结果行不许绕开这里**
+# （`reconcile_stale_pending` 的全表 pending 清扫与写入路径 `_upsert_result` 除外——
+# 前者不按 submission_id 定位，后者是写路径且已内置 skip）。
+def get_result_by_submission(db: Session, submission_id: int) -> AiGradingResult | None:
+    """按 ``submission_id`` 取结果行（单行唯一读取出口）。"""
+    return (
+        db.query(AiGradingResult)
+        # 全局唯一键，行的身份与租户无关；带过滤会把归属异常的行藏成「未批改」。
+        .execution_options(skip_tenant_filter=True)
+        .filter(AiGradingResult.submission_id == submission_id)
+        .first()
+    )
+
+
+def results_map(
+    db: Session, submission_ids, *, status=None
+) -> dict[int, AiGradingResult]:
+    """按 ``submission_id`` 批量取结果行 → ``{submission_id: row}``。
+
+    Args:
+        status: 可选状态过滤——传单个状态（``"success"``）或状态序列
+            （``("success", "pending")``），等价于调用点原自带的
+            ``status == ...`` / ``status.in_(...)`` 条件。
+    """
+    if not submission_ids:
+        return {}
+    q = (
+        db.query(AiGradingResult)
+        .execution_options(skip_tenant_filter=True)
+        .filter(AiGradingResult.submission_id.in_(submission_ids))
+    )
+    if status is not None:
+        if isinstance(status, str):
+            status = (status,)
+        q = q.filter(AiGradingResult.status.in_(tuple(status)))
+    return {row.submission_id: row for row in q.all()}
+
+
+def status_counts(db: Session, submission_ids) -> dict[str, int]:
+    """按状态 GROUP BY 聚合计数（``{status: count}``，一次查询无 N+1）。"""
+    if not submission_ids:
+        return {}
+    rows = (
+        db.query(AiGradingResult.status, func.count(AiGradingResult.id))
+        .execution_options(skip_tenant_filter=True)
+        .filter(AiGradingResult.submission_id.in_(submission_ids))
+        .group_by(AiGradingResult.status)
+        .all()
+    )
+    return {status: count for status, count in rows}
+
+
 # ---------------- 结果落库 ----------------
 def _upsert_result(
     db: Session, submission_id: int, school_id: int | None = None, **fields
@@ -453,16 +510,7 @@ def _upsert_result(
     避免把正确归属的租户数据误写成 NULL（后台线程租户上下文为 None 时
     ORM `before_flush` 自动填充是空操作，结果行会落成对所有租户不可见）。
     """
-    result = (
-        db.query(AiGradingResult)
-        # 必须跳过租户过滤：`submission_id` 是**全局唯一**键，结果行的身份与租户无关。
-        # 否则归属异常的行（如租户上下文为 None 时预写落下的 `school_id=NULL`）
-        # 读不到 → 走 INSERT → 撞 `uq_ai_grading_submission` 报 1062，
-        # 且失败降级也写不进去 → 整批不可恢复（2026-09-22 线上事故）。
-        .execution_options(skip_tenant_filter=True)
-        .filter(AiGradingResult.submission_id == submission_id)
-        .first()
-    )
+    result = get_result_by_submission(db, submission_id)
     if result is None:
         result = AiGradingResult(submission_id=submission_id)
         db.add(result)
@@ -924,21 +972,19 @@ def _maybe_auto_publish(db: Session, result: AiGradingResult, submission: Submis
 
 
 def _publish_excellent(db: Session, result: AiGradingResult, submission: Submission) -> None:
-    """自动入库的实际动作；异常由 `_maybe_auto_publish` 统一兜底。"""
+    """自动入库的实际动作；异常由 `_maybe_auto_publish` 统一兜底。
+
+    写路径唯一真源在 ``excellent_service.create_excellent``（2026-12-05 深模块
+    候选 2 收敛）：全局唯一键预检 skip + ``school_id`` 显式取提交归属 + 已存在
+    不重复写入，与教师评选（``homework_service.mark_excellent``）共用同一组
+    领域规则 —— 本函数只决定「何时入库、以谁的名义、静默跳过还是 400」。
+    """
     if result.status != STATUS_SUCCESS or not result.is_excellent_candidate:
         return
     if not is_ai_auto_publish_enabled(db):
         return
 
-    existing = (
-        db.query(ExcellentWork)
-        # submission_id 是**全局唯一键**，行的身份与租户无关；带租户过滤会漏掉归属
-        # 异常（school_id 为空 / 异校）的行 → 重复 INSERT → 1062（同 `_apply_prewrite`）。
-        .execution_options(skip_tenant_filter=True)
-        .filter(ExcellentWork.submission_id == submission.id)
-        .first()
-    )
-    if existing:
+    if find_of_submission(db, submission.id):
         return
 
     owner_id = get_ai_auto_publish_owner(db)
@@ -956,17 +1002,16 @@ def _publish_excellent(db: Session, result: AiGradingResult, submission: Submiss
         logger.warning("自动入库开启者不存在（id=%s），退回候选制", owner_id)
         return
 
-    db.add(
-        ExcellentWork(
-            submission_id=submission.id,
-            selected_by=owner.id,
-            # 归属显式取提交所属学校：后台线程虽已 tenant_scope，但若作业的 school_id 为空，
-            # ORM 自动填充同样会落成 NULL，该行随后对所有学校不可见。
-            school_id=submission.school_id,
-            note=(f"AI 推荐自动入库：{result.excellent_reason}".strip("：") if result.excellent_reason else "AI 推荐自动入库"),
-            source="ai_recommended",
-        )
+    e = create_excellent(
+        db,
+        submission,
+        selected_by=owner.id,
+        note=(f"AI 推荐自动入库：{result.excellent_reason}".strip("：") if result.excellent_reason else "AI 推荐自动入库"),
+        source="ai_recommended",
     )
+    if e is None:
+        # 并发兜底：预检与写入之间他人已入库（预检口径为 skip 过滤，正常不会走到）
+        return
     audit(
         db,
         owner,
@@ -1407,12 +1452,7 @@ def _run_grading(submission_id: int, school_id: int | None) -> None:
                 # 兜底只负责把「卡在 pending」的行收敛为 failed。若批改其实**已经成功
                 # 落库**（异常发生在成功 commit 之后的收尾步骤），绝不能把 success
                 # 回写成 failed —— 那会凭空毁掉一次已完成的批改。
-                row = (
-                    db.query(AiGradingResult)
-                    .execution_options(skip_tenant_filter=True)
-                    .filter(AiGradingResult.submission_id == submission_id)
-                    .first()
-                )
+                row = get_result_by_submission(db, submission_id)
                 if row is not None and row.status == STATUS_SUCCESS:
                     logger.info(
                         "批改结果已是 success（异常发生在收尾步骤），保留成功结果 submission=%s",
@@ -1454,14 +1494,7 @@ def _apply_prewrite(
         其余分支（`row is None` 新建 / 非 pending 覆盖）保持原行为 —— 尤其**不动**
         「覆盖 success 行以支持合法重批」的行为。
     """
-    existing = {
-        r.submission_id: r
-        for r in db.query(AiGradingResult)
-        # 全局唯一键，行的身份与租户无关；带过滤会读不到归属异常的行 → 重复 INSERT。
-        .execution_options(skip_tenant_filter=True)
-        .filter(AiGradingResult.submission_id.in_(submission_ids))
-        .all()
-    }
+    existing = results_map(db, submission_ids)
     claimed: list[int] = []
     for sid in submission_ids:
         row = existing.get(sid)
@@ -1643,8 +1676,12 @@ def progress_for_submissions(db: Session, submission_ids: list[int]) -> dict:
     计数器 —— 因此刷新页面、切换标签页后重新查询依然正确，也不会因进程重启丢失。
 
     用**一次 GROUP BY 聚合**取三种状态计数，不做 N+1，也不把结果行拉回内存统计。
-    租户隔离由 ORM 事件自动完成，这里**不手写** `school_id` 条件（语义即「当前
-    租户内的这批提交」）。`submission_ids` 为空时直接返回全 0，不发 SQL。
+    🔴 读取走 ``status_counts``（跳过租户过滤）：结果行按全局唯一 ``submission_id``
+    定位，归属异常（``school_id`` 为 NULL/异校）的历史行也必须计入 —— 否则进度会把
+    脏归属行藏成 ``ungraded`` → ``pending=0 → finished=true``（前端停止轮询），而同页
+    列表 ``_ai_status_map``（跳过滤）却显示「已批改」，两套口径
+    （2026-12-05 收敛前 ``progress_for_submissions`` 即漏加 skip 的实证分裂点）。
+    `submission_ids` 为空时直接返回全 0，不发 SQL。
 
     Args:
         db: 数据库会话。
@@ -1668,13 +1705,7 @@ def progress_for_submissions(db: Session, submission_ids: list[int]) -> dict:
     if total == 0:
         return progress
 
-    rows = (
-        db.query(AiGradingResult.status, func.count(AiGradingResult.id))
-        .filter(AiGradingResult.submission_id.in_(submission_ids))
-        .group_by(AiGradingResult.status)
-        .all()
-    )
-    counts = {status: count for status, count in rows}
+    counts = status_counts(db, submission_ids)
     success = int(counts.get("success", 0))
     failed = int(counts.get("failed", 0))
     pending = int(counts.get("pending", 0))

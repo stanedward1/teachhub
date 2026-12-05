@@ -84,6 +84,7 @@ from app.services.ai_grading import (
     can_grade,
     reserve_quota,
     reserve_school_quota,
+    results_map,
     today_call_count,
 )
 
@@ -279,18 +280,8 @@ def _load_ai_results(db: Session, sub_ids: list[int]) -> dict:
     而它已做过租户过滤的 `db.get(Assignment, ...)` + `check_teacher_assignment_access`，
     因此不存在「顺着 id 读到别校结果」的路径。
     """
-    if not sub_ids:
-        return {}
-    rows = (
-        db.query(AiGradingResult)
-        .execution_options(skip_tenant_filter=True)
-        .filter(
-            AiGradingResult.submission_id.in_(sub_ids),
-            AiGradingResult.status == STATUS_SUCCESS,
-        )
-        .all()
-    )
-    return {row.submission_id: row for row in rows}
+    # 读取走 ai_grading.results_map（全局唯一键跳过租户过滤的唯一原语），口径同上
+    return results_map(db, sub_ids, status=STATUS_SUCCESS)
 
 
 def _detail_buckets(distribution: dict, ai_results: dict) -> list[list[str]]:

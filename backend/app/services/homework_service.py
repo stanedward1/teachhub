@@ -54,6 +54,7 @@ from app.services.assignment_access import (
     display_score_rows,
 )
 from app.services import ai_grading
+from app.services import excellent_service
 from app.services import group_service
 from app.services import peer_review_service
 
@@ -61,9 +62,8 @@ logger = logging.getLogger("teachhub.homework")
 
 
 # ---------------- 内部辅助 ----------------
-# 优秀作品「互评」评论长度上限。`WorkComment.content` 是 Text（库层无上限），
-# 若不在服务层挡，任意 id + 一兆字符串就能写进库（RBT-34）。
-_WORK_COMMENT_MAX_CHARS = 1000
+# 优秀作品评论长度上限已随优秀作品域迁至 services/excellent_service.py
+# （_WORK_COMMENT_MAX_CHARS，2026-12-05 深模块候选 2）。
 
 
 def _check_student_access(assignment: Assignment, user: User):
@@ -317,30 +317,17 @@ def _ai_status_map(db: Session, submission_ids: list[int]) -> dict[int, dict]:
     """批量取 AI 批改状态：``{submission_id: {status, score, is_excellent_candidate}}``。
 
     一次查询覆盖整页，避免逐行查询造成 N+1；尚无批改结果的提交不出现在 map 中。
+    🔴 读取走 ``ai_grading.results_map``（全局唯一键跳过租户过滤的唯一原语）：
+    归属异常行也可见 —— 列表与详情/进度同口径。
     """
-    if not submission_ids:
-        return {}
-    rows = (
-        db.query(
-            AiGradingResult.submission_id,
-            AiGradingResult.status,
-            AiGradingResult.score,
-            AiGradingResult.is_excellent_candidate,
-        )
-        # 跳过租户过滤：这里的 submission_ids 已由调用方按租户范围查出，
-        # 而结果行按全局唯一的 submission_id 1:1 对应；带过滤会让归属异常的行
-        # 显示成「未批改」（列表与详情口径不一致）。
-        .execution_options(skip_tenant_filter=True)
-        .filter(AiGradingResult.submission_id.in_(submission_ids))
-        .all()
-    )
+    rows = ai_grading.results_map(db, submission_ids)
     return {
         sid: {
-            "status": status,
-            "score": score,
-            "is_excellent_candidate": bool(is_excellent_candidate),
+            "status": row.status,
+            "score": row.score,
+            "is_excellent_candidate": bool(row.is_excellent_candidate),
         }
-        for sid, status, score, is_excellent_candidate in rows
+        for sid, row in rows.items()
     }
 
 
@@ -390,17 +377,11 @@ def ai_grade_submission(db: Session, submission_id: int, user: User) -> dict:
     # 造成的重复投递，直接空操作返回（不重复外呼、不重复预扣配额）。返回 200 而非 400
     # —— 这不是错误，是「已经在做了」。`success` 一律放行：允许按设计对已有结果重跑覆盖，
     # 前端对重批做二次确认（此处绝不做静默跳过，否则会剥夺教师重批能力）。
-    row = (
-        db.query(AiGradingResult)
-        # 🔴 必须跳过租户过滤：`submission_id` 是**全局唯一**键，结果行的身份与租户无关。
-        # 结果行 `school_id` 可能为 NULL 或属他校（历史脏数据），当前教师租户读不到 ⇒
-        # 守卫失效 → 继续 `request_grading` → 被 `_apply_prewrite` 跳过（claimed=[]）→
-        # 最终抛 400「无法发起批改」，而正确文案应是「该提交正在批改中，请稍候」。
-        # 与 `ai_grading._apply_prewrite` / `_upsert_result` 的 skip 口径一致。
-        .execution_options(skip_tenant_filter=True)
-        .filter(AiGradingResult.submission_id == submission_id)
-        .first()
-    )
+    # 🔴 读取走 get_result_by_submission（跳过租户过滤）：结果行 school_id 可能为 NULL
+    # 或属他校（历史脏数据），带过滤读不到 ⇒ 守卫失效 → 继续 request_grading → 被
+    # _apply_prewrite 跳过（claimed=[]）→ 抛 400「无法发起批改」，而正确文案应是
+    # 「该提交正在批改中，请稍候」。
+    row = ai_grading.get_result_by_submission(db, submission_id)
     if row is not None and row.status == STATUS_PENDING:
         return {
             "queued": 0,
@@ -470,21 +451,15 @@ def ai_grade_assignment(db: Session, assignment_id: int, user: User) -> dict:
     # 一次性取回 (submission_id, status)：既排除**已成功**的，也排除**正在批改中**
     # （pending）的。只剔除 success 时，教师双击会在首次请求非阻塞返回后二次投递，
     # 对同一份提交重复外呼并重复预扣配额（平台池默认 200 次/日，连点即可烧穿）。
+    # 🔴 读取走 results_map（跳过租户过滤，同单份守卫）：已 success 的脏归属行
+    # （school_id NULL/异校）带过滤读不到 → 会被重新入队 → 重复外呼 + 重复占额度。
     graded_ids: set[int] = set()
     inflight_ids: set[int] = set()
-    for sid, status in (
-        db.query(AiGradingResult.submission_id, AiGradingResult.status)
-        # 🔴 必须跳过租户过滤（同单份守卫）：`submission_id` 全局唯一，结果行身份与租户
-        # 无关。结果行 `school_id` 为 NULL 或属他校（历史脏数据）时，当前租户读不到 ⇒
-        # 已 success 的脏归属行会被重新入队 → 重复外呼 + 重复占额度。
-        .execution_options(skip_tenant_filter=True)
-        .filter(
-            AiGradingResult.submission_id.in_(submission_ids),
-            AiGradingResult.status.in_((STATUS_SUCCESS, STATUS_PENDING)),
-        )
-        .all()
-    ):
-        (graded_ids if status == STATUS_SUCCESS else inflight_ids).add(sid)
+    existing = ai_grading.results_map(
+        db, submission_ids, status=(STATUS_SUCCESS, STATUS_PENDING)
+    )
+    for sid, row in existing.items():
+        (graded_ids if row.status == STATUS_SUCCESS else inflight_ids).add(sid)
     pending_ids = [
         sid
         for sid in submission_ids
@@ -1235,14 +1210,9 @@ def get_submission(db: Session, submission_id: int, user: User) -> dict:
     d["comments"] = comment_items
     # AI 批改结果与教师评语并列展示、互不覆盖；学生侧仅本人可见
     # （本函数上方已校验：学生只能访问自己的提交）
-    ai_result = (
-        db.query(AiGradingResult)
-        # 上面已校验访问权限；结果行按全局唯一的 submission_id 1:1 对应，
-        # 带租户过滤只会把归属异常的历史行藏起来（教师看到「未批改」）。
-        .execution_options(skip_tenant_filter=True)
-        .filter(AiGradingResult.submission_id == submission_id)
-        .first()
-    )
+    # 🔴 读取走 get_result_by_submission（跳过租户过滤）：带过滤只会把归属异常的
+    # 历史行藏起来（教师看到「未批改」），与列表口径分裂。
+    ai_result = ai_grading.get_result_by_submission(db, submission_id)
     d["ai_grading"] = _ai_grading_out(ai_result, for_student=(user.role == "student"))
     # 互评均分（搭车字段）：教师/管理员恒可看；学生端**仅解锁后**返回，未解锁为 None
     # —— 明细一律走 received_peer_reviews 的 409 闸口（设计 §3.4 搭车字段口径）。
@@ -1489,27 +1459,14 @@ def my_submissions(db: Session, user: User) -> dict:
 
 
 # ---------------- 优秀作品 ----------------
-def _find_excellent_of_submission(db: Session, submission_id: int) -> ExcellentWork | None:
-    """按 `submission_id` 查优秀作品行，**忽略租户过滤**。
-
-    为什么必须忽略租户过滤：`excellent_works.submission_id` 上的唯一索引是**全局**的，
-    不随 `school_id` 变化。若「是否已入选」的预检走租户过滤，则
-    `school_id` 为 NULL 或属于其他学校的行查不出来，插入时却照样撞唯一键 ——
-    用户拿到的是 409「数据冲突：已存在重复记录」这种无法自救的提示，
-    而不是「该作品已入选优秀」这种可理解的提示。
-    预检与唯一索引必须同口径，故这里统一用 `skip_tenant_filter`。
-
-    调用方务必要先完成**租户可见性 + 归属**校验（`db.get(Submission, ...)` 是带租户过滤的），
-    本函数只解决「看不见却撞键」的口径问题，不承担鉴权。
-    """
-    return (
-        db.query(ExcellentWork)
-        .execution_options(skip_tenant_filter=True)
-        .filter(ExcellentWork.submission_id == submission_id)
-        .first()
-    )
-
-
+# 写路径原语（find_of_submission / create_excellent）与列表/评论已迁至
+# services/excellent_service.py（2026-12-05 深模块候选 2）：ExcellentWork 的
+# 两个写入方（教师评选与 AI 自动入库）共用同一组「全局唯一键预检 skip +
+# school_id 显式取提交归属」领域规则，真源收敛后 ai_grading._publish_excellent
+# 与本模块的 mark_excellent 经同一原语写入。mark/unmark/get_excellent 留在
+# 本模块的原因：需要 _ensure_submission_operable / _ai_grading_out 等
+# homework_service 内部辅助；list_excellent / add_comment 经同名转发兼容
+# 既有调用点（routers/homework.py 不变）。
 def mark_excellent(db: Session, submission_id: int, payload: dict, user: User) -> dict:
     s = db.get(Submission, submission_id)
     if not s:
@@ -1518,21 +1475,17 @@ def mark_excellent(db: Session, submission_id: int, payload: dict, user: User) -
     check_teacher_assignment_access(db, user, db.get(Assignment, s.assignment_id))
     # 退学/毕业限制
     _ensure_submission_operable(db, s)
-    if _find_excellent_of_submission(db, submission_id):
-        raise HTTPException(status_code=400, detail="该作品已入选优秀")
-    e = ExcellentWork(
-        submission_id=submission_id,
+    e = excellent_service.create_excellent(
+        db,
+        s,
         selected_by=user.id,
-        # 归属取「提交所属学校」而非操作者：平台超管的 school_id 为 NULL，
-        # 交给 ORM 自动填充会落成 NULL —— 该行随后对**所有**学校都不可见
-        # （列表/详情/学生端全部查不到），而唯一索引仍会拦住重复插入，
-        # 形成「看不见却撞键」的死局。写入方的 school_id 必须由业务归属决定。
-        school_id=s.school_id,
         note=payload.get("note", ""),
         # 教师确认 AI 推荐时标记来源，便于区分人工评选与 AI 推荐（PRD §6 F4）
         source="ai_recommended" if payload.get("from_ai") else "manual",
     )
-    db.add(e)
+    if e is None:
+        # 全站唯一刻意保留 400 的唯一性口径（其余唯一性/状态冲突一律 409）
+        raise HTTPException(status_code=400, detail="该作品已入选优秀")
     audit(db, user, "mark_excellent", target=f"优秀-提交#{submission_id}", student_id=s.student_id)
     db.commit()
     db.refresh(e)
@@ -1547,7 +1500,7 @@ def unmark_excellent(db: Session, submission_id: int, user: User) -> dict:
         raise HTTPException(status_code=404, detail="提交不存在")
     check_teacher_assignment_access(db, user, db.get(Assignment, s.assignment_id))
     _ensure_submission_operable(db, s)
-    e = _find_excellent_of_submission(db, submission_id)
+    e = excellent_service.find_of_submission(db, submission_id)
     if e:
         db.delete(e)
         audit(db, user, "unmark_excellent", target=f"取消优秀-提交#{submission_id}", student_id=s.student_id)
@@ -1555,105 +1508,9 @@ def unmark_excellent(db: Session, submission_id: int, user: User) -> dict:
     return {"ok": True}
 
 
-def list_excellent(db: Session, page: int, page_size: int, user: User) -> dict:
-    # 变量名用 stmt：这里一直是 select()，历史上叫 q 让人误以为又是 db.query()（RBT-68 的
-    # 误报就来自这个名字），交给 paginate 的语句必须是 select()。
-    stmt = select(ExcellentWork)
-    if user.role == "student":
-        # 学生仅查看本班作业的优秀作品
-        stmt = (
-            stmt.join(Submission, ExcellentWork.submission_id == Submission.id)
-            .join(Assignment, Submission.assignment_id == Assignment.id)
-            .where(Assignment.class_id == user.class_id)
-        )
-    elif user.role == "teacher":
-        # 教师仅查看自己班级的优秀作品
-        stmt = (
-            stmt.join(Submission, ExcellentWork.submission_id == Submission.id)
-            .join(Assignment, Submission.assignment_id == Assignment.id)
-            .where(Assignment.class_id.in_(get_teacher_class_ids(db, user.id)))
-        )
-    # ⚠️ 分页参数规范化：本函数曾漏掉这一行，`?page_size=100000` 会原样落到 LIMIT，
-    # 成为放大查询的入口（当时全项目只此一处漏，靠人读代码才发现）。
-    # 现在**两道**都做：这里显式调用 + `paginate` 内部也调用（见 app/pagination.py）。
-    # 保留显式调用的理由：若将来改成「先按 page_size 取一批 id、再查明细」，
-    # 少这一行就绕过了 `paginate` 的钳位。复核：
-    #   grep -n "normalize_page" app/pagination.py app/services/homework_service.py
-    page, page_size = normalize_page(page, page_size)
-    stmt = stmt.order_by(ExcellentWork.created_at.desc())
-    rows, total = paginate(db, stmt, page, page_size)
-    if not rows:
-        return {"items": [], "total": total}
-
-    # 批量查询所有关联对象，避免 N+1
-    sub_ids = [e.submission_id for e in rows]
-    subs = {s.id: s for s in db.query(Submission).filter(Submission.id.in_(sub_ids)).all()}
-    assign_ids = {s.assignment_id for s in subs.values() if s.assignment_id}
-    assigns = {a.id: a for a in db.query(Assignment).filter(Assignment.id.in_(assign_ids)).all()} if assign_ids else {}
-    stu_ids = {s.student_id for s in subs.values() if s.student_id}
-    students = {st.id: st for st in db.query(Student).filter(Student.id.in_(stu_ids)).all()} if stu_ids else {}
-    avatar_map = batch_student_avatar_map(db, stu_ids)
-    cls_ids = {a.class_id for a in assigns.values() if a.class_id}
-    classes = {c.id: c for c in db.query(Classroom).filter(Classroom.id.in_(cls_ids)).all()} if cls_ids else {}
-    comment_counts = dict(
-        db.query(WorkComment.excellent_id, func.count(WorkComment.id))
-        .filter(WorkComment.excellent_id.in_([e.id for e in rows]))
-        .group_by(WorkComment.excellent_id)
-        .all()
-    )
-
-    items = []
-    for e in rows:
-        s = subs.get(e.submission_id)
-        if not s:
-            continue
-        a = assigns.get(s.assignment_id)
-        stu = students.get(s.student_id)
-        cls = classes.get(a.class_id) if a else None
-        items.append(
-            {
-                "id": e.id,
-                "note": e.note,
-                "created_at": e.created_at,
-                "submission": to_dict(s),
-                "assignment_title": a.title if a else None,
-                "assignment_id": a.id if a else None,
-                "student_name": stu.name if stu else None,
-                "student_avatar": avatar_map.get(s.student_id),
-                "class_name": cls.name if cls else None,
-                "comment_count": comment_counts.get(e.id, 0),
-            }
-        )
-    return {"items": items, "total": total}
-
-
-def _ensure_excellent_visible(db: Session, e: ExcellentWork, user: User) -> Assignment:
-    """校验该优秀作品对当前用户可见，并返回其所属作业；不可见一律 **404**。
-
-    🔴 为什么必须单独抽出来（2026-10-25 修 RBT-34）：`db.get(ExcellentWork, id)` 只带
-    **租户**维度（同校可见），而 `ExcellentWork.id` 是连续自增主键 —— 少了班级判定，
-    同校学生只要改 URL 里的数字就能遍历全校优秀作品（正文、学生姓名、头像、教师评语、
-    AI 评语全在返回体里）；`add_comment` 更可直接向任意 id 写库。
-
-    口径与 `list_excellent` **逐条对齐**（那里本来就写对了，此处只是把同一判据复用到
-    详情与写路径）：学生＝本班、教师＝自己带的班（班主任 ∪ 科任）、管理员不受限；
-    跨校仍由 ORM 的 `school_id` 注入挡住。
-
-    统一返回 404 而非 403：403 等于确认「这个 id 存在、只是不给你看」，
-    而 `ExcellentWork.id` 可枚举 —— 对越权访问不应泄露存在性。
-    """
-    s = db.get(Submission, e.submission_id)
-    a = db.get(Assignment, s.assignment_id) if s else None
-    if a is None:
-        # 提交/作业已不存在 ⇒ 作品行本身是孤儿，与「不可见」同样处理
-        raise HTTPException(status_code=404, detail="作品不存在")
-    if user.role == "student":
-        if a.class_id != user.class_id:
-            raise HTTPException(status_code=404, detail="作品不存在")
-    elif user.role == "teacher":
-        if a.class_id not in get_teacher_class_ids(db, user.id):
-            raise HTTPException(status_code=404, detail="作品不存在")
-    return a
+# list_excellent / add_comment 已迁至 excellent_service，同名转发兼容既有调用点
+list_excellent = excellent_service.list_excellent
+add_comment = excellent_service.add_comment
 
 
 def get_excellent(db: Session, excellent_id: int, user: User) -> dict:
@@ -1661,7 +1518,7 @@ def get_excellent(db: Session, excellent_id: int, user: User) -> dict:
     if not e:
         raise HTTPException(status_code=404, detail="作品不存在")
     # 班级可见性（RBT-34）：下面的返回体含学生姓名/头像、教师评语与 AI 评语全文
-    a = _ensure_excellent_visible(db, e, user)
+    a = excellent_service.ensure_visible(db, e, user)
     s = db.get(Submission, e.submission_id)
     stu = db.get(Student, s.student_id)
     cls = db.get(Classroom, a.class_id)
@@ -1703,15 +1560,10 @@ def get_excellent(db: Session, excellent_id: int, user: User) -> dict:
         tcd["teacher_name"] = t.name if t else None
         teacher_comments.append(tcd)
     # AI 批改意见：优秀作品详情页同样展示（与提交详情同口径；学生侧不返回 error）
+    # 🔴 读取走 get_result_by_submission（跳过租户过滤，口径同提交详情）
     ai_result = None
     if s:
-        ai_result = (
-            # 同上：结果行按全局唯一的 submission_id 定位，不参与租户过滤
-            db.query(AiGradingResult)
-            .execution_options(skip_tenant_filter=True)
-            .filter(AiGradingResult.submission_id == s.id)
-            .first()
-        )
+        ai_result = ai_grading.get_result_by_submission(db, s.id)
     return {
         "id": e.id,
         "note": e.note,
@@ -1726,33 +1578,3 @@ def get_excellent(db: Session, excellent_id: int, user: User) -> dict:
         "teacher_comments": teacher_comments,
         "ai_grading": _ai_grading_out(ai_result, for_student=(user.role == "student")),
     }
-
-
-def add_comment(db: Session, excellent_id: int, payload: dict, user: User) -> dict:
-    ew = db.get(ExcellentWork, excellent_id)
-    if not ew:
-        raise HTTPException(status_code=404, detail="作品不存在")
-    # 班级可见性（RBT-34）：写路径同样要判，否则 POST 任意 id 就能跨班写评论
-    _ensure_excellent_visible(db, ew, user)
-    content = (payload.get("content") or "").strip()
-    if not content:
-        raise HTTPException(status_code=400, detail="评论内容不能为空")
-    if len(content) > _WORK_COMMENT_MAX_CHARS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"评论内容过长（最多 {_WORK_COMMENT_MAX_CHARS} 字）",
-        )
-    c = WorkComment(
-        excellent_id=excellent_id,
-        user_id=user.id,
-        # 同上：归属继承作品行，平台超管互评时不会落成 NULL
-        school_id=ew.school_id,
-        content=content,
-    )
-    db.add(c)
-    db.commit()
-    db.refresh(c)
-    d = to_dict(c)
-    d["user_name"] = user.name
-    d["user_avatar"] = user.avatar
-    return d
