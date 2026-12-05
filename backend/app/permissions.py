@@ -210,6 +210,39 @@ def is_teacher_class_owner(db: Session, teacher_id: int, class_id: int) -> bool:
     )
 
 
+# ---------------- 整句级权限入口（判据 + 403 一步到位） ----------------
+# 布尔原子（is_any_admin / is_teacher_class_owner）之外再提供「判据 + 403 抛出」
+# 的整句级入口，消除「if not is_any_admin(user) and not is_teacher_class_owner(...)
+# : raise HTTPException(403, 文案)」在各 service 的手写展开。
+# 判定顺序与历史实现逐字一致（先管理员、后班级负责），文案由调用点显式传入，
+# 保持既有 403 文案零变化。
+
+def ensure_class_owner_or_admin(
+    db: Session, user: User, class_id: int, *, detail: str = "无权操作该班级"
+) -> None:
+    """「管理员 ∪ 班级负责（班主任∪科任）」整句级判据：不满足即 403。
+
+    等价于历史样板 ``if not is_any_admin(user) and not is_teacher_class_owner(
+    db, user.id, class_id): raise HTTPException(403, 文案)``。``detail`` 供调用点
+    传入各自的历史文案（默认仅兜底，生产调用点均显式传入以保持文案不变）。
+    """
+    if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, class_id):
+        raise HTTPException(status_code=403, detail=detail)
+
+
+def ensure_creator_or_admin(
+    user: User, created_by: int | None, *, detail: str = "只能操作自己创建的资源"
+) -> None:
+    """「资源创建者 ∪ 管理员」整句级判据：不满足即 403（作业写路径变体）。
+
+    等价于历史样板 ``if a.created_by != user.id and not is_any_admin(user):
+    raise HTTPException(403, 文案)``。``created_by`` 传资源上的创建者列；
+    本判据不需要 db，故签名不含 ``db``（与 ``ensure_same_school`` 同风格）。
+    """
+    if created_by != user.id and not is_any_admin(user):
+        raise HTTPException(status_code=403, detail=detail)
+
+
 def is_student_in_teacher_classes(db: Session, teacher_id: int, student_id: int) -> bool:
     """检查学生是否在教师负责的班级中"""
     student = db.query(Student).filter(Student.id == student_id).first()

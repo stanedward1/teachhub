@@ -8,10 +8,11 @@
 与 homework_service 的耦合只有一个方向的**运行期**调用：
 - homework_service.create_assignment（commit 后）→ ``auto_group``；
 - homework_service.submit（首次提交，同事务）→ ``join_smallest_group``。
-- 反方向（本模块需要 ``_teacher_score_map`` / ``_ai_score_map`` / 
-  ``check_teacher_assignment_access``）刻意做成**函数内延迟导入**：
-  homework_service 在模块顶层 import 本模块，顶层互引会循环 import；所有调用点都
-  在请求期执行，届时两个模块均已加载完毕，延迟导入零开销。
+- 反方向（本模块需要 ``display_score_rows`` / ``check_teacher_assignment_access``）
+  走**中立模块** ``app.services.assignment_access`` 的顶层导入（2026-12 重构：
+  这些判据/辅助均下沉至无 service 依赖的中立模块，函数内延迟导入已清零，见
+  assignment_access 模块 docstring；展示分数合成唯一真源 ``display_score_rows``
+  亦在其中，本模块只挂小组展示层）。
 
 事务契约（设计 §7 共享知识 6）：
 - ``auto_group`` **自含 commit**（挂在 create_assignment 自己的 commit 之后调用，
@@ -29,6 +30,7 @@
 import logging
 import random
 from datetime import datetime
+from functools import partial
 
 from fastapi import HTTPException
 from sqlalchemy import func
@@ -47,16 +49,15 @@ from app.models import (
     AssignmentGroup,
     AssignmentGroupMember,
     Student,
-    Submission,
 )
-from app.permissions import get_student_by_account
+from app.services.assignment_access import (
+    SCORE_SOURCE_NONE,
+    check_teacher_assignment_access,
+    display_score_rows,
+    get_student_or_404,
+)
 
 logger = logging.getLogger("teachhub.group")
-
-# 分数来源标识（展示层合成口径，供前端/测试断言；none = 未评分或未提交）
-SCORE_SOURCE_TEACHER = "teacher"
-SCORE_SOURCE_AI = "ai"
-SCORE_SOURCE_NONE = "none"
 
 
 # ---------------- 种子与算法 ----------------
@@ -114,18 +115,10 @@ def _participants(db: Session, assignment: Assignment) -> list[Student]:
     )
 
 
-def _get_student_or_404(db: Session, user) -> Student:
-    """学生登录账号 → 学生档案；档案不存在（未建档/教师误入）404。
-
-    🔴 退学生一并拦截（403）：与互评侧 ``peer_review_service._get_student_or_404``
-    的 ``is_dropped_out`` 口径对齐 —— 退学生不应继续查看小组或改名。
-    """
-    stu = get_student_by_account(db, user)
-    if not stu:
-        raise HTTPException(status_code=404, detail="学生档案不存在")
-    if stu.is_dropped_out:
-        raise HTTPException(status_code=403, detail="该学生已退学，无法查看小组")
-    return stu
+# 学生档案定位唯一真源在 ``assignment_access.get_student_or_404``；此处经 partial
+# 绑定本模块的历史 403 文案（退学生不可查看小组），保持既有文案零变化。
+# 🔴 与互评侧 ``peer_review_service._get_student_or_404`` 同一判据（is_dropped_out）。
+_get_student_or_404 = partial(get_student_or_404, detail_403="该学生已退学，无法查看小组")
 
 
 def _member_rows(db: Session, assignment_id: int) -> list[AssignmentGroupMember]:
@@ -143,36 +136,16 @@ def _display_score_map(
 ) -> dict[int, dict]:
     """组内展示分数合成（纯展示层，绝不写库 —— 设计 §7 共享知识 4）。
 
-    对每个学生返回 ``{submitted, score, score_source, is_unsubmitted}``：
-    - 无 Submission ⇒ ``score=0, is_unsubmitted=True, score_source="none"``（前端标红）；
-    - 已提交：教师终评（``_teacher_score_map``：SubmissionComment 最新一条非空 score）
-      → AI 分（``_ai_score_map``：status=success 且 score 非空）→ ``None``（未评分）；
-    - ``score_source`` ∈ teacher/ai/none 供测试断言。
-
-    🔴 复用 ``homework_service._teacher_score_map / _ai_score_map``（延迟导入防循环
-    import），禁止复制实现 —— 与分数段分布、教务看板共用同一口径。
+    合成口径（终评→AI→未评分 / 未提交单独标记）唯一真源已收敛至
+    ``assignment_access.display_score_rows``（与分数段分布共用），本函数只挂
+    **小组管线层**：把统一行结构适配成组员行 —— 未提交者展示层计 0 分 +
+    标红（D7），不写任何分数字段；已提交带 ``score_source``
+    （teacher/ai/none）供测试断言。
     """
-    from app.services.homework_service import _ai_score_map, _teacher_score_map
-
-    ids = [i for i in (student_ids or []) if i is not None]
-    if not ids:
-        return {}
-    subs = (
-        db.query(Submission.id, Submission.student_id)
-        .filter(
-            Submission.assignment_id == assignment_id,
-            Submission.student_id.in_(ids),
-        )
-        .all()
-    )
-    sub_by_student = {sid: sub_id for sub_id, sid in subs}
-    teacher_scores = _teacher_score_map(db, sub_by_student)
-    ai_scores = _ai_score_map(db, sub_by_student)
-
+    rows = display_score_rows(db, student_ids, assignment_id)
     result: dict[int, dict] = {}
-    for stu_id in ids:
-        sub_id = sub_by_student.get(stu_id)
-        if sub_id is None:
+    for stu_id, r in rows.items():
+        if r["is_unsubmitted"]:
             # 未提交：展示层计 0 分 + 标红（D7），不写任何分数字段
             result[stu_id] = {
                 "submitted": False,
@@ -180,21 +153,13 @@ def _display_score_map(
                 "score_source": SCORE_SOURCE_NONE,
                 "is_unsubmitted": True,
             }
-            continue
-        teacher_score = teacher_scores.get(sub_id)
-        ai_score = ai_scores.get(sub_id)
-        if teacher_score is not None:
-            score, source = teacher_score, SCORE_SOURCE_TEACHER
-        elif ai_score is not None:
-            score, source = ai_score, SCORE_SOURCE_AI
         else:
-            score, source = None, SCORE_SOURCE_NONE
-        result[stu_id] = {
-            "submitted": True,
-            "score": score,
-            "score_source": source,
-            "is_unsubmitted": False,
-        }
+            result[stu_id] = {
+                "submitted": True,
+                "score": r["score"],
+                "score_source": r["score_source"],
+                "is_unsubmitted": False,
+            }
     return result
 
 
@@ -625,8 +590,6 @@ def teacher_rename_group(
     Returns:
         ``{ok, group_id, name}``（新组名，学生端/教师端下一次拉取即生效）。
     """
-    from app.services.homework_service import check_teacher_assignment_access
-
     a = db.get(Assignment, assignment_id)
     if not a:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -683,8 +646,6 @@ def assignment_groups(db: Session, assignment_id: int, user) -> dict:
         groups: [{id, seq, name, member_count, submitted_count, completion_rate,
         renamed_by_name, members: [...]}]}``；未启用分组 ⇒ ``{grouped: false, groups: []}``。
     """
-    from app.services.homework_service import check_teacher_assignment_access
-
     a = db.get(Assignment, assignment_id)
     if not a:
         raise HTTPException(status_code=404, detail="任务不存在")

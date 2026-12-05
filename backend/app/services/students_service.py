@@ -34,6 +34,7 @@ from app.models import (
 from app.pagination import paginate
 from app.permissions import (
     ensure_class_operable,
+    ensure_class_owner_or_admin,
     ensure_same_school,
     ensure_student_operable,
     ensure_student_visible,
@@ -293,8 +294,7 @@ def update_classroom(db: Session, user: User, class_id: int, payload: dict) -> d
     if not c:
         raise HTTPException(status_code=404, detail="班级不存在")
     # 教师只能修改自己可操作的班级（班主任或科任）
-    if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, class_id):
-        raise HTTPException(status_code=403, detail="无权修改该班级")
+    ensure_class_owner_or_admin(db, user, class_id, detail="无权修改该班级")
     # 教师不能修改班级对应的教师。判定用**值比较**，不能用「请求体里有没有这个键」：
     # 前端若改成整行提交（连同未改动的 teacher_id 一起回传，同 StudentFormDialog.vue），
     # 键存在性会把「没换班主任」误当成「换班主任」而报 403 —— 即 update_student 线上
@@ -363,8 +363,7 @@ def list_class_teachers(db: Session, user: User, class_id: int) -> dict:
     c = db.get(Classroom, class_id)
     if not c:
         raise HTTPException(status_code=404, detail="班级不存在")
-    if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, class_id):
-        raise HTTPException(status_code=403, detail="无权查看该班级教师")
+    ensure_class_owner_or_admin(db, user, class_id, detail="无权查看该班级教师")
     cts = db.query(ClassTeacher).filter(ClassTeacher.class_id == class_id).all()
     teacher_ids = {ct.teacher_id for ct in cts}
     if c.teacher_id:
@@ -474,8 +473,7 @@ def list_students(
     is_admin = is_any_admin(user)
     stmt = _students_permission_select(db, user, is_admin)
     if class_id:
-        if not is_admin and not is_teacher_class_owner(db, user.id, class_id):
-            raise HTTPException(status_code=403, detail="无权查看该班级的学生")
+        ensure_class_owner_or_admin(db, user, class_id, detail="无权查看该班级的学生")
         stmt = stmt.where(Student.class_id == class_id)
     if keyword:
         stmt = stmt.where(Student.name.contains(keyword) | Student.student_no.contains(keyword))

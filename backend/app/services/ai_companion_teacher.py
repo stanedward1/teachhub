@@ -43,7 +43,7 @@ from app.models import (
     User,
 )
 from app.pagination import paginate
-from app.services.homework_service import check_teacher_assignment_access
+from app.services.assignment_access import check_teacher_assignment_access
 
 logger = logging.getLogger("teachhub.ai")
 

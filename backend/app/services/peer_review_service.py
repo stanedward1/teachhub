@@ -8,9 +8,10 @@
 与 homework_service 的耦合只有一个方向的**运行期**调用：
 - homework_service.submit（撤回重交）→ ``invalidate_reviews_of_submission``；
 - homework_service.list_submissions / get_submission → ``peer_avg_score_map``。
-- 反方向（本模块需要 ``check_teacher_assignment_access``）刻意做成**函数内延迟导入**：
-  homework_service 在模块顶层 import 本模块，顶层互引会循环 import；两处调用点都在
-  请求期执行，届时两个模块均已加载完毕，延迟导入零开销。
+- 反方向（本模块需要 ``check_teacher_assignment_access``）走**中立模块**
+  ``app.services.assignment_access`` 的顶层导入（2026-12 重构：该判据与学生档案
+  定位 ``get_student_or_404`` 均下沉至无 service 依赖的中立模块，函数内延迟导入
+  已清零，见 assignment_access 模块 docstring）。
 
 事务契约（约定 8，同 ``_discard_ai_grading`` 的 RBT-74）：``invalidate_reviews_of_submission``
 与 ``_rebalance`` **不自行 commit**，由调用方（homework_service.submit / delete_peer_review）
@@ -35,6 +36,7 @@ import logging
 import random
 from collections import Counter
 from datetime import datetime
+from functools import partial
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
@@ -52,7 +54,10 @@ from app.constants import (
 )
 from app.models import Assignment, PeerReview, Student, Submission
 from app.pagination import paginate
-from app.permissions import get_student_by_account
+from app.services.assignment_access import (
+    check_teacher_assignment_access,
+    get_student_or_404,
+)
 from app.utils import normalize_page, to_dict
 
 logger = logging.getLogger("teachhub.peer_review")
@@ -66,12 +71,10 @@ _EFFECTIVE_STATUSES = (STATUS_ASSIGNED, STATUS_SUBMITTED)
 
 # ---------------- 私有辅助 ----------------
 def _check_teacher_access(db: Session, user, assignment: Assignment) -> None:
-    """教师侧访问校验（延迟导入避免循环 import，见模块 docstring）。
+    """教师侧访问校验（唯一真源：``assignment_access.check_teacher_assignment_access``）。
 
     口径与 homework 模块完全一致：班主任 ∪ 科任，或该作业创建者；管理员不受限。
     """
-    from app.services.homework_service import check_teacher_assignment_access
-
     check_teacher_assignment_access(db, user, assignment)
 
 
@@ -96,19 +99,9 @@ def _clamp_peer_score(value) -> int:
     return max(PEER_REVIEW_SCORE_MIN, min(PEER_REVIEW_SCORE_MAX, n))
 
 
-def _get_student_or_404(db: Session, user) -> Student:
-    """学生登录账号 → 学生档案；档案不存在（未建档/教师误入）404。
-
-    🔴 退学生一并拦截（403）：与测验侧 ``common._student_self`` 的
-    ``is_dropped_out`` 口径对齐 —— 退学生不应继续提交互评、查看收评或浏览任务。
-    本函数是学生侧 3 个端点（mine / submit / received）的**唯一**档案收口，拦这里即全拦。
-    """
-    stu = get_student_by_account(db, user)
-    if not stu:
-        raise HTTPException(status_code=404, detail="学生档案不存在")
-    if stu.is_dropped_out:
-        raise HTTPException(status_code=403, detail="该学生已退学，无法参与互评")
-    return stu
+# 学生档案定位唯一真源在 ``assignment_access.get_student_or_404``；此处经 partial
+# 绑定本模块的历史 403 文案（退学生不可参与互评），保持既有文案零变化。
+_get_student_or_404 = partial(get_student_or_404, detail_403="该学生已退学，无法参与互评")
 
 
 def _effective_rows(db: Session, assignment_id: int) -> list[PeerReview]:

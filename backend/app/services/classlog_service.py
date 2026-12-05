@@ -43,11 +43,11 @@ from app.permissions import (
     is_any_admin,
     get_teacher_class_ids,
     is_student_in_teacher_classes,
-    is_teacher_class_owner,
     apply_student_class_filter,
     apply_teacher_student_filter,
     ensure_student_visible,
     ensure_class_operable,
+    ensure_class_owner_or_admin,
     resolve_school_id_or_400,
 )
 from app.utils import (
@@ -85,9 +85,12 @@ def _check_student_permission(db: Session, user: User, student_id: int) -> Stude
 
 
 def _check_class_permission(db: Session, user: User, class_id: int):
-    """教师只能操作自己负责班级的数据。"""
-    if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, class_id):
-        raise HTTPException(status_code=403, detail="无权操作该班级的数据")
+    """教师只能操作自己负责班级的数据。
+
+    薄委托：判据 + 403 收口至 ``app.permissions.ensure_class_owner_or_admin``，
+    保留本函数以免改动既有调用点；文案保持历史口径。
+    """
+    ensure_class_owner_or_admin(db, user, class_id, detail="无权操作该班级的数据")
 
 
 def _serialize_activity(x) -> dict:

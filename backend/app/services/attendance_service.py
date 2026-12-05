@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.audit import audit
 from app.models import Attendance, Student, User
-from app.permissions import ensure_class_operable, is_any_admin, is_teacher_class_owner
+from app.permissions import ensure_class_operable, ensure_class_owner_or_admin
 from app.schemas import AttendanceCheckin
 from app.utils import parse_date_or_400
 
@@ -17,8 +17,7 @@ ATTENDANCE_STATUS = ("出勤", "缺勤", "请假", "迟到")
 
 def list_attendance(db: Session, user: User, class_id: int, date: str) -> dict:
     """查询某班级某日的考勤：返回该班在籍学生及其状态（未点名默认出勤）。"""
-    if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, class_id):
-        raise HTTPException(status_code=403, detail="无权查看该班级考勤")
+    ensure_class_owner_or_admin(db, user, class_id, detail="无权查看该班级考勤")
 
     students = (
         db.query(Student)
@@ -56,8 +55,7 @@ def checkin(db: Session, user: User, payload: AttendanceCheckin) -> dict:
 
     # 毕业班级不可再点名（复用返回的 Classroom 以继承其 school_id）
     classroom = ensure_class_operable(db, class_id)
-    if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, class_id):
-        raise HTTPException(status_code=403, detail="无权为该班级点名")
+    ensure_class_owner_or_admin(db, user, class_id, detail="无权为该班级点名")
 
     # 先剔除状态非法的记录，再按 student_id 去重（保留首次出现）：
     # - 若先按 student_id 去重，同一学生「首条状态非法 + 次条合法」时会把整组丢掉
@@ -141,8 +139,7 @@ def attendance_summary(
     db: Session, user: User, class_id: int, start_date: str, end_date: str
 ) -> dict:
     """出勤率统计：某班级某日期范围内的出勤率、状态分布与逐日趋势。"""
-    if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, class_id):
-        raise HTTPException(status_code=403, detail="无权查看该班级考勤统计")
+    ensure_class_owner_or_admin(db, user, class_id, detail="无权查看该班级考勤统计")
 
     # 统计口径：本班在籍学生人数（非分页列表，保留 count())
     student_count = (
