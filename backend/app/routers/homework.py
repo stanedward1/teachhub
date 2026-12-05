@@ -16,7 +16,12 @@ from app.deps import (
 )
 from app.schemas import (
     AiCompanionAsk,
+    AssignmentCopyIn,
+    AssignmentCreateIn,
     AssignmentListOut,
+    AssignmentUpdateIn,
+    ExcellentCommentIn,
+    ExcellentMarkIn,
     GroupRenameCreate,
     PeerReviewAssignCreate,
     PeerReviewSubmitCreate,
@@ -53,23 +58,31 @@ def get_assignment(
 
 
 @router.post("/assignments")
-def create_assignment(payload: dict, user=Depends(require_teacher), db: Session = Depends(get_db)):
-    return homework_service.create_assignment(db, payload, user)
+def create_assignment(
+    payload: AssignmentCreateIn, user=Depends(require_teacher), db: Session = Depends(get_db)
+):
+    return homework_service.create_assignment(db, payload.model_dump(exclude_unset=True), user)
 
 
 @router.put("/assignments/{assignment_id}")
 def update_assignment(
-    assignment_id: int, payload: dict, user=Depends(require_teacher), db: Session = Depends(get_db)
+    assignment_id: int,
+    payload: AssignmentUpdateIn,
+    user=Depends(require_teacher),
+    db: Session = Depends(get_db),
 ):
-    return homework_service.update_assignment(db, assignment_id, payload, user)
+    return homework_service.update_assignment(db, assignment_id, payload.model_dump(exclude_unset=True), user)
 
 
 @router.post("/assignments/{assignment_id}/copy")
 def copy_assignment(
-    assignment_id: int, payload: dict, user=Depends(require_teacher), db: Session = Depends(get_db)
+    assignment_id: int,
+    payload: AssignmentCopyIn,
+    user=Depends(require_teacher),
+    db: Session = Depends(get_db),
 ):
     """复制任务到该教师任教的其他班级：原班任务保留不动，目标班生成内容相同的新任务（提交不复制、组名按 seq 沿用、截止时间可覆盖）。"""
-    return homework_service.copy_assignment(db, assignment_id, payload, user)
+    return homework_service.copy_assignment(db, assignment_id, payload.model_dump(exclude_unset=True), user)
 
 
 @router.get("/assignments/{assignment_id}/copy-targets")
@@ -225,11 +238,11 @@ def my_submissions(user=Depends(require_student), db: Session = Depends(get_db))
 @router.post("/submissions/{submission_id}/excellent")
 def mark_excellent(
     submission_id: int,
-    payload: dict,
+    payload: ExcellentMarkIn,
     user=Depends(require_teacher),
     db: Session = Depends(get_db),
 ):
-    return homework_service.mark_excellent(db, submission_id, payload, user)
+    return homework_service.mark_excellent(db, submission_id, payload.model_dump(exclude_unset=True), user)
 
 
 @router.delete("/submissions/{submission_id}/excellent")
@@ -261,11 +274,11 @@ def get_excellent(
 @router.post("/excellent/{excellent_id}/comments")
 def add_comment(
     excellent_id: int,
-    payload: dict,
+    payload: ExcellentCommentIn,
     user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return homework_service.add_comment(db, excellent_id, payload, user)
+    return homework_service.add_comment(db, excellent_id, payload.model_dump(exclude_unset=True), user)
 
 
 # ---------------- 作品互评（docs/ARCH-2026-11-28-PEER-REVIEW.md §3.4） ----------------

@@ -12,11 +12,16 @@ from app.deps import (
 )
 from app.models import User
 from app.schemas import (
+    AdminPasswordResetIn,
+    AdminUserCreateIn,
+    AdminUserUpdateIn,
     AiCredentialSetting,
     AiCredentialTestSetting,
     AiGradingSetting,
+    PromotionExecuteIn,
     RegistrationSetting,
     SchoolAiSetting,
+    SettingValueIn,
     StudentDeviceSetting,
 )
 from app.services import admin_service, ai_admin_service, promotion_service
@@ -32,18 +37,18 @@ def list_users(role: str = "", keyword: str = "", _=Depends(admin_dep), db: Sess
 
 
 @router.post("/admin/users")
-def create_user(payload: dict, user=Depends(admin_dep), db: Session = Depends(get_db)):
-    return admin_service.create_user(db=db, payload=payload, user=user)
+def create_user(payload: AdminUserCreateIn, user=Depends(admin_dep), db: Session = Depends(get_db)):
+    return admin_service.create_user(db=db, payload=payload.model_dump(exclude_unset=True), user=user)
 
 
 @router.put("/admin/users/{user_id}")
-def update_user(user_id: int, payload: dict, user=Depends(admin_dep), db: Session = Depends(get_db)):
-    return admin_service.update_user(db=db, user_id=user_id, payload=payload, user=user)
+def update_user(user_id: int, payload: AdminUserUpdateIn, user=Depends(admin_dep), db: Session = Depends(get_db)):
+    return admin_service.update_user(db=db, user_id=user_id, payload=payload.model_dump(exclude_unset=True), user=user)
 
 
 @router.put("/admin/users/{user_id}/password")
-def reset_password(user_id: int, payload: dict, user=Depends(admin_dep), db: Session = Depends(get_db)):
-    return admin_service.reset_password(db=db, user_id=user_id, payload=payload, user=user)
+def reset_password(user_id: int, payload: AdminPasswordResetIn, user=Depends(admin_dep), db: Session = Depends(get_db)):
+    return admin_service.reset_password(db=db, user_id=user_id, payload=payload.model_dump(exclude_unset=True), user=user)
 
 
 @router.delete("/admin/users/{user_id}")
@@ -57,8 +62,8 @@ def get_settings(user=Depends(admin_dep), db: Session = Depends(get_db)):
 
 
 @router.put("/settings/{key}")
-def set_setting(key: str, payload: dict, user=Depends(admin_dep), db: Session = Depends(get_db)):
-    return admin_service.set_setting(db=db, key=key, payload=payload, user=user)
+def set_setting(key: str, payload: SettingValueIn, user=Depends(admin_dep), db: Session = Depends(get_db)):
+    return admin_service.set_setting(db=db, key=key, payload=payload.model_dump(exclude_unset=True), user=user)
 
 
 @router.post("/settings/upgrade-grade")
@@ -84,14 +89,14 @@ def preview_promotion(
 
 @router.post("/admin/promotion/execute")
 def execute_promotion(
-    payload: dict, user=Depends(admin_dep), db: Session = Depends(get_db)
+    payload: PromotionExecuteIn, user=Depends(admin_dep), db: Session = Depends(get_db)
 ):
     """执行升班。body: ``{"class_ids": [...], "school_id": 1}``（两者都可省略）。
 
     ``class_ids`` 省略 = 本校全部班级；动作由服务端按当前库状态重算，
     前端传的 ``new_grade`` 一律不采纳。
     """
-    return promotion_service.execute_promotion(db, payload, user)
+    return promotion_service.execute_promotion(db, payload.model_dump(exclude_unset=True), user)
 
 
 @router.get("/admin/audit-logs/actions")

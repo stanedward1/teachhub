@@ -11,14 +11,22 @@ from app.database import get_db
 from app.deps import require_teacher, get_current_user
 from app.models import ClassPlan, TeacherPlan, User
 from app.schemas import (
+    ActivityCreateIn,
     PerformanceCreate,
     PerformanceOut,
+    PlanCreateIn,
+    PlanUpdateIn,
     ReturnRecordCreate,
     ReturnRecordOut,
+    ScheduleCreateIn,
+    ScheduleUpdateIn,
+    StudentCommentCreateIn,
     StudentCommentOut,
+    StudentCommentUpdateIn,
     TalkCreate,
     TalkOut,
     WorkLogCreate,
+    WorkLogUpdateIn,
 )
 from app.services import classlog_service
 
@@ -39,8 +47,8 @@ def create_work_log(payload: WorkLogCreate, user=Depends(dep), db: Session = Dep
 
 
 @router.put("/work-logs/{log_id}")
-def update_work_log(log_id: int, payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return classlog_service.update_work_log(db, log_id, payload, user)
+def update_work_log(log_id: int, payload: WorkLogUpdateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return classlog_service.update_work_log(db, log_id, payload.model_dump(exclude_unset=True), user)
 
 
 @router.delete("/work-logs/{log_id}")
@@ -55,12 +63,12 @@ def _plan_routes(model, prefix):
         return classlog_service.list_plans(db, model, page, page_size, plan_type, user)
 
     @router.post(f"/{prefix}")
-    def create_plan(payload: dict, user=Depends(dep), db: Session = Depends(get_db)):
-        return classlog_service.create_plan(db, model, user, payload)
+    def create_plan(payload: PlanCreateIn, user=Depends(dep), db: Session = Depends(get_db)):
+        return classlog_service.create_plan(db, model, user, payload.model_dump(exclude_unset=True))
 
     @router.put(f"/{prefix}/{{item_id}}")
-    def update_plan(item_id: int, payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-        return classlog_service.update_plan(db, model, item_id, payload, user)
+    def update_plan(item_id: int, payload: PlanUpdateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+        return classlog_service.update_plan(db, model, item_id, payload.model_dump(exclude_unset=True), user)
 
     @router.delete(f"/{prefix}/{{item_id}}")
     def delete_plan(item_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -78,13 +86,13 @@ def list_schedules(class_id: int | None = None, user: User = Depends(get_current
 
 
 @router.post("/schedules")
-def create_schedule(payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return classlog_service.create_schedule(db, payload, user)
+def create_schedule(payload: ScheduleCreateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return classlog_service.create_schedule(db, payload.model_dump(exclude_unset=True), user)
 
 
 @router.put("/schedules/{schedule_id}")
-def update_schedule(schedule_id: int, payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return classlog_service.update_schedule(db, schedule_id, payload, user)
+def update_schedule(schedule_id: int, payload: ScheduleUpdateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return classlog_service.update_schedule(db, schedule_id, payload.model_dump(exclude_unset=True), user)
 
 
 @router.delete("/schedules/{schedule_id}")
@@ -99,8 +107,8 @@ def list_activities(page: int = 1, page_size: int = DEFAULT_PAGE_SIZE, order: st
 
 
 @router.post("/activities")
-def create_activity(payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return classlog_service.create_activity(db, payload, user)
+def create_activity(payload: ActivityCreateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return classlog_service.create_activity(db, payload.model_dump(exclude_unset=True), user)
 
 
 @router.delete("/activities/{activity_id}")
@@ -178,13 +186,13 @@ def list_student_comments(page: int = 1, page_size: int = DEFAULT_PAGE_SIZE, stu
 
 
 @router.post("/student-comments", response_model=StudentCommentOut)
-def create_student_comment(payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return classlog_service.create_student_comment(db, payload, user)
+def create_student_comment(payload: StudentCommentCreateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return classlog_service.create_student_comment(db, payload.model_dump(exclude_unset=True), user)
 
 
 @router.put("/student-comments/{comment_id}", response_model=StudentCommentOut)
-def update_student_comment(comment_id: int, payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return classlog_service.update_student_comment(db, comment_id, payload, user)
+def update_student_comment(comment_id: int, payload: StudentCommentUpdateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return classlog_service.update_student_comment(db, comment_id, payload.model_dump(exclude_unset=True), user)
 
 
 @router.delete("/student-comments/{comment_id}")

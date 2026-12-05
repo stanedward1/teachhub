@@ -788,6 +788,8 @@ def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) 
     if "deadline" in payload:
         raw_deadline = payload.get("deadline")
         if raw_deadline is not None:
+            # router 路径下非 str 类型已在 AssignmentCopyIn 模型层 422（APIFLASK 🟠 迁移
+            # 口径：类型错误统一 422），此分支为内部调用防线，router 路径不可达。
             if isinstance(raw_deadline, bool) or not isinstance(raw_deadline, str):
                 raise HTTPException(status_code=400, detail="截止时间格式不合法")
             raw_deadline = raw_deadline.strip()

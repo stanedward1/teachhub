@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -879,4 +880,241 @@ class RestoreIn(BaseModel):
     """
 
     confirm: str = Field("", description="必须原样填「恢复」，由 service 校验并提示")
+
+
+# ============ dict-body 迁移请求模型（2026-12-05 APIFLASK 审查 🟠，25 端点） ============
+# 范式（与上方 RestoreIn 同一哲学）：**模型只声明类型、不做取值校验**——
+# 取值/业务校验（400 + 中文文案，被测试/前端依赖）全部留在 service 层；
+# 类型不合规 ⇒ main.py:230 全局处理器统一 422「参数校验失败：字段」。
+# 🔴 路由侧一律 ``payload.model_dump(exclude_unset=True)`` 传 service：
+# 「键存在 vs 缺失」「显式 null vs 缺失」语义由此保留（复制任务的
+# ``"deadline" in payload``、班级更新 ``"teacher_id" in payload`` 清空语义均靠它）。
+# 🔴 id 类字段声明 ``int | str``：Pydantic v2 lax 把 ``True`` 强转 ``1``（bool 是
+# int 子类，见 _reject_bool docstring），bool 会穿透到 service 既有的
+# ``isinstance(x, bool)`` 400 拦截——行为与裸 dict 时代完全一致；数字字符串
+# "5" 会被归一成 5（落库口径更稳）。
+
+
+class AssignmentCreateIn(BaseModel):
+    """POST /assignments（作业下发）。title/content/class_id 的空值 400 由 service 抛。"""
+
+    title: str | None = None
+    content: str | None = None
+    class_id: int | str | None = None
+    description: str | None = None
+    deadline: str | None = None
+    short_name: str | None = None
+    attachments: list[dict] | None = None
+
+
+class AssignmentUpdateIn(BaseModel):
+    """PUT /assignments/{id}（编辑，整行原样提交）。缺键=不改，显式 null=不改（service 口径）。"""
+
+    title: str | None = None
+    description: str | None = None
+    content: str | None = None
+    deadline: str | None = None
+    short_name: str | None = None
+    class_id: int | str | None = None
+    attachments: list[dict] | None = None
+
+
+class AssignmentCopyIn(BaseModel):
+    """POST /assignments/{id}/copy。``deadline`` 缺键=继承源任务、键存在=null=显式不限。"""
+
+    target_class_id: int | str | None = None
+    deadline: str | None = None
+
+
+class ExcellentMarkIn(BaseModel):
+    """POST /submissions/{id}/excellent（教师评选优秀）。"""
+
+    note: str | None = None
+    from_ai: bool | None = None
+
+
+class ExcellentCommentIn(BaseModel):
+    """POST /excellent/{id}/comments。长度/空值 400 由 service 抛。"""
+
+    content: str | None = None
+
+
+class AdminUserCreateIn(BaseModel):
+    """POST /admin/users（管理员建教师/学生账号）。role 缺省 teacher、gender 缺省 男 在 service。"""
+
+    username: str | None = None
+    password: str | None = None
+    name: str | None = None
+    role: str | None = None
+    school_id: int | str | None = None
+    class_id: int | str | None = None
+    phone: str | None = None
+    gender: str | None = None
+
+
+class AdminUserUpdateIn(BaseModel):
+    """PUT /admin/users/{id}（部分更新：缺键=不改，service 口径）。"""
+
+    name: str | None = None
+    phone: str | None = None
+    role: str | None = None
+    class_id: int | str | None = None
+
+
+class AdminPasswordResetIn(BaseModel):
+    """PUT /admin/users/{id}/password。强度校验与缺值 400 在 service。"""
+
+    password: str | None = None
+
+
+class SettingValueIn(BaseModel):
+    """PUT /settings/{key}。``value`` 用 ``Any``：grade_sequence 等设置值本身是 JSON 数组/对象。"""
+
+    value: Any = None
+
+
+class PromotionExecuteIn(BaseModel):
+    """POST /admin/promotion/execute。两者都可省略=本校全部班级；new_grade 不采纳（不声明）。
+
+    🔴 ``classes`` 是生产主路径（前端回传预览的 ``[{class_id, grade}]``）：
+    ``"grade" in item`` 键存在性承载 409 乐观并发防线（防连点双升档），item 结构
+    （class_id 必须合法 int、grade 键语义）全部由 service ``_parse_target`` 400 校验，
+    模型只声明「对象数组」外壳。
+    """
+
+    class_ids: list[int | str] | None = None
+    classes: list[dict] | None = None
+    school_id: int | str | None = None
+
+
+class WorkLogUpdateIn(BaseModel):
+    """PUT /work-logs/{id}（部分更新）。date 由 service parse_date_or_400 解析。"""
+
+    date: str | None = None
+    content: str | None = None
+
+
+class PlanCreateIn(BaseModel):
+    """POST /class-plans 与 /teacher-plans（路由工厂共用）。title 空 400 在 service。"""
+
+    title: str | None = None
+    school_id: int | str | None = None
+    plan_type: str | None = None
+    content: str | None = None
+
+
+class PlanUpdateIn(BaseModel):
+    """PUT /class-plans/{id} 与 /teacher-plans/{id}（路由工厂共用，部分更新）。"""
+
+    title: str | None = None
+    plan_type: str | None = None
+    content: str | None = None
+
+
+class ScheduleCreateIn(BaseModel):
+    """POST /schedules。day_of_week/period 缺省 1 在 service；冲突 409 在 service。"""
+
+    class_id: int | str | None = None
+    day_of_week: int | str | None = None
+    period: int | str | None = None
+    subject: str | None = None
+    teacher_name: str | None = None
+
+
+class ScheduleUpdateIn(BaseModel):
+    """PUT /schedules/{id}。``class_id`` 不可改（service 400）；subject/teacher_name 显式 null=置空。"""
+
+    class_id: int | str | None = None
+    day_of_week: int | str | None = None
+    period: int | str | None = None
+    subject: str | None = None
+    teacher_name: str | None = None
+
+
+class ActivityCreateIn(BaseModel):
+    """POST /activities。title/class_id 空 400 在 service。"""
+
+    title: str | None = None
+    class_id: int | str | None = None
+    content: str | None = None
+    filepath: str | None = None
+
+
+class StudentCommentCreateIn(BaseModel):
+    """POST /student-comments。student_id 空 400 在 service；points 由 clamp_points 钳位。"""
+
+    student_id: int | str | None = None
+    ptype: str | None = None
+    content: str | None = None
+    points: int | float | str | None = None
+    image: str | None = None
+
+
+class StudentCommentUpdateIn(BaseModel):
+    """PUT /student-comments/{id}（部分更新）。"""
+
+    content: str | None = None
+
+
+class SchoolCreateIn(BaseModel):
+    """POST /schools（平台超管建校）。name/code 空值与判重 400/409 在 service。"""
+
+    name: str | None = None
+    code: str | None = None
+    address: str | None = None
+    phone: str | None = None
+    admin_username: str | None = None
+    admin_password: str | None = None
+    admin_name: str | None = None
+
+
+class SchoolUpdateIn(BaseModel):
+    """PUT /schools/{id}（部分更新）。code 判重 409 在 service。"""
+
+    name: str | None = None
+    code: str | None = None
+    address: str | None = None
+    phone: str | None = None
+    status: str | None = None
+
+
+class SchoolStatusIn(BaseModel):
+    """PUT /schools/{id}/status。非法值 400「状态值应为 active 或 disabled」在 service（勿用 Literal，会被 422 归一）。"""
+
+    status: str | None = None
+
+
+class ClassroomCreateIn(BaseModel):
+    """POST /classrooms。name/code 空值与判重 400/409 在 service。"""
+
+    name: str | None = None
+    code: str | None = None
+    school_id: int | str | None = None
+    major: str | None = None
+    grade: str | None = None
+    teacher_id: int | str | None = None
+    is_graduated: bool | None = None
+
+
+class ClassroomUpdateIn(BaseModel):
+    """PUT /classrooms/{id}。🔴 ``teacher_id`` 缺键=不改、键存在（含 null）=清空班主任（exclude_unset 承载）。"""
+
+    name: str | None = None
+    code: str | None = None
+    major: str | None = None
+    grade: str | None = None
+    is_graduated: bool | None = None
+    teacher_id: int | str | None = None
+
+
+class ClassTeacherIn(BaseModel):
+    """POST /classrooms/{id}/teachers。教师存在性与角色 400 在 service。"""
+
+    teacher_id: int | str | None = None
+
+
+class StudentPasswordResetIn(BaseModel):
+    """PUT /students/{id}/password。缺省 123456 在 service（弱口令触发首登强制改密）。"""
+
+    password: str | None = None
 

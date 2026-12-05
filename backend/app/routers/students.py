@@ -11,10 +11,17 @@ from app.database import get_db
 from app.deps import get_current_user, require_teacher
 from app.models import User
 from app.schemas import (
+    ClassroomCreateIn,
     ClassroomListOut,
+    ClassroomUpdateIn,
+    ClassTeacherIn,
+    SchoolCreateIn,
+    SchoolStatusIn,
+    SchoolUpdateIn,
     StudentBatchPassword,
     StudentCreate,
     StudentListOut,
+    StudentPasswordResetIn,
     StudentUpdate,
 )
 from app.services import students_service
@@ -30,13 +37,13 @@ def list_schools(user: User = Depends(get_current_user), db: Session = Depends(g
 
 
 @router.post("/schools")
-def create_school(payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return students_service.create_school(db, user, payload)
+def create_school(payload: SchoolCreateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return students_service.create_school(db, user, payload.model_dump(exclude_unset=True))
 
 
 @router.put("/schools/{school_id}")
-def update_school(school_id: int, payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return students_service.update_school(db, user, school_id, payload)
+def update_school(school_id: int, payload: SchoolUpdateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return students_service.update_school(db, user, school_id, payload.model_dump(exclude_unset=True))
 
 
 @router.delete("/schools/{school_id}")
@@ -47,12 +54,12 @@ def delete_school(school_id: int, user: User = Depends(get_current_user), db: Se
 @router.put("/schools/{school_id}/status")
 def set_school_status(
     school_id: int,
-    payload: dict,
+    payload: SchoolStatusIn,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """启用 / 停用学校（仅平台超管）。停用后该校全部账号不可登录。"""
-    return students_service.set_school_status(db, user, school_id, payload)
+    return students_service.set_school_status(db, user, school_id, payload.model_dump(exclude_unset=True))
 
 
 # ---------------- 班级 ----------------
@@ -66,13 +73,13 @@ def list_classrooms(
 
 
 @router.post("/classrooms")
-def create_classroom(payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return students_service.create_classroom(db, user, payload)
+def create_classroom(payload: ClassroomCreateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return students_service.create_classroom(db, user, payload.model_dump(exclude_unset=True))
 
 
 @router.put("/classrooms/{class_id}")
-def update_classroom(class_id: int, payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return students_service.update_classroom(db, user, class_id, payload)
+def update_classroom(class_id: int, payload: ClassroomUpdateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return students_service.update_classroom(db, user, class_id, payload.model_dump(exclude_unset=True))
 
 
 @router.delete("/classrooms/{class_id}")
@@ -88,9 +95,9 @@ def list_class_teachers(class_id: int, user: User = Depends(get_current_user), d
 
 
 @router.post("/classrooms/{class_id}/teachers")
-def add_class_teacher(class_id: int, payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def add_class_teacher(class_id: int, payload: ClassTeacherIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """添加科任老师（仅管理员）。"""
-    return students_service.add_class_teacher(db, user, class_id, payload)
+    return students_service.add_class_teacher(db, user, class_id, payload.model_dump(exclude_unset=True))
 
 
 @router.delete("/classrooms/{class_id}/teachers/{teacher_id}")
@@ -132,9 +139,9 @@ def delete_student(student_id: int, user: User = Depends(get_current_user), db: 
 
 
 @router.put("/students/{student_id}/password")
-def reset_student_password(student_id: int, payload: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def reset_student_password(student_id: int, payload: StudentPasswordResetIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """教师重置/修改学生密码（默认 123456）。"""
-    return students_service.reset_student_password(db, student_id, payload, user)
+    return students_service.reset_student_password(db, student_id, payload.model_dump(exclude_unset=True), user)
 
 
 @router.put("/students/password/batch")
