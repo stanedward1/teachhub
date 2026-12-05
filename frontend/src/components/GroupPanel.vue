@@ -35,7 +35,8 @@
           <el-tag v-if="m.submitted" size="small" type="success">已提交</el-tag>
           <el-tag v-else size="small" type="danger">未提交</el-tag>
           <span class="member-score">
-            {{ m.score != null ? m.score + ' 分' : '未评分' }}
+            <!-- D7 渲染口径统一走 scoreCell 原子（utils/scoreDisplay.js） -->
+            {{ scoreCell(m, { withUnit: true }).text }}
           </span>
         </div>
       </div>
@@ -47,6 +48,7 @@
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { homeworkApi } from '../api'
+import { scoreCell } from '../utils/scoreDisplay'
 
 /**
  * 学生端「我的小组」卡片（docs/ARCH-2026-11-29-GROUPS.md §5，复刻 PeerReviewPanel 风格）。

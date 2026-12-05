@@ -67,6 +67,8 @@ export const homeworkApi = {
   createAssignment: (data) => request.post('/api/homework/assignments', data),
   updateAssignment: (id, data) => request.put(`/api/homework/assignments/${id}`, data),
   copyAssignment: (id, data) => request.post(`/api/homework/assignments/${id}/copy`, data),
+  // 复制弹窗候选班级：后端逐班带 has_duplicate（查重口径唯一真源，不限创建者）
+  copyTargets: (id) => request.get(`/api/homework/assignments/${id}/copy-targets`),
   deleteAssignment: (id) => request.delete(`/api/homework/assignments/${id}`),
   submissions: (id, params) =>
     request.get(`/api/homework/assignments/${id}/submissions`, { params }),

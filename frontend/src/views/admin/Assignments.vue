@@ -107,51 +107,9 @@
       </template>
     </el-dialog>
 
-    <!-- 复制任务：原班任务保留不动，在自己任教的其他班生成内容相同的新任务（2026-12-02 口径） -->
-    <el-dialog v-model="copyDialog" title="复制任务到其他班级" width="420px">
-      <el-alert
-        v-if="copyRow"
-        type="info"
-        :closable="false"
-        show-icon
-        style="margin-bottom: 12px"
-      >
-        在其他班级生成一份与「{{ copyRow.title }}」相同的任务。<b>原班任务保留不动</b>
-        （提交、互评、分组均不受影响）；新任务的提交记录从零开始，附件沿用原文件，
-        分组按新班重新随机生成并沿用原组名。
-      </el-alert>
-      <el-select
-        v-model="copyTarget"
-        placeholder="选择目标班级（仅显示你任教的班级）"
-        style="width: 100%"
-      >
-        <el-option
-          v-for="c in copyableClasses"
-          :key="c.id"
-          :label="c.name"
-          :value="c.id"
-        />
-      </el-select>
-      <el-alert
-        v-if="copyRow && !allAssignmentsLoading && copyableClasses.length === 0"
-        type="warning"
-        :closable="false"
-        show-icon
-        style="margin-top: 12px"
-      >
-        没有可复制的班级：你任教的其他班级都已存在相同标题和内容的任务（或仅剩当前班级）。
-      </el-alert>
-      <template #footer>
-        <el-button @click="copyDialog = false">取消</el-button>
-        <el-button
-          type="primary"
-          :loading="copying"
-          :disabled="!copyTarget"
-          @click="doCopy"
-          >确认复制</el-button
-        >
-      </template>
-    </el-dialog>
+    <!-- 复制任务弹窗：独立组件（候选班查询/过滤/提交与 409 处理都在组件内闭环，
+         查重口径真源在后端 copy_assignment，组件注释指回） -->
+    <AssignmentCopyDialog v-model="copyDialog" :source="copyRow" @copied="load" />
 
     <!-- 未交名单：展示该作业下发班级中尚未提交的学生 -->
     <el-dialog
@@ -259,6 +217,7 @@ import MarkdownEditor from '../../components/MarkdownEditor.vue'
 import StateView from '../../components/StateView.vue'
 import PaginationBar from '../../components/PaginationBar.vue'
 import ScoreDistributionDialog from '../../components/ScoreDistributionDialog.vue'
+import AssignmentCopyDialog from '../../components/AssignmentCopyDialog.vue'
 import { homeworkApi, studentApi, uploadFile } from '../../api'
 
 const items = ref([])
@@ -583,63 +542,14 @@ function openDistribution(row) {
 }
 
 // ---------------- 复制任务到其他班 ----------------
+// 弹窗已拆至 components/AssignmentCopyDialog.vue（候选班查询 → 过滤 → 提交与 409
+// 处理在组件内闭环）；本页只留挂载点，copied 后刷新列表。
 const copyDialog = ref(false)
 const copyRow = ref(null)
-const copyTarget = ref(null)
-const copying = ref(false)
-// 教师名下全部任务（用于判定「目标班是否已有相同标题和内容的任务」）：
-// 打开弹窗时拉一次（page_size 上限 200，覆盖绝大多数场景；后端 409 兜底超量并发）
-const allAssignments = ref([])
-const allAssignmentsLoading = ref(false)
 
-// 判定：目标班 cid 是否已存在与 copyRow 同标题+同正文的任务
-function classHasDuplicate(cid) {
-  const row = copyRow.value
-  if (!row) return false
-  return allAssignments.value.some(
-    (x) => x.class_id === cid && x.title === row.title && x.content === row.content
-  )
-}
-
-// 仅显示自己任教的班级（classes 已是鉴权后的任教班级列表）：
-// 排除当前下发班级 + 排除已存在同标题同内容任务的班级（学生不必做两遍）
-const copyableClasses = computed(() =>
-  classes.value.filter(
-    (c) => c.id !== copyRow.value?.class_id && !classHasDuplicate(c.id)
-  )
-)
-
-async function openCopy(row) {
+function openCopy(row) {
   copyRow.value = row
-  copyTarget.value = null
   copyDialog.value = true
-  // 拉全量任务列表做重复判定；失败不阻塞弹窗（后端 409 兜底）
-  allAssignmentsLoading.value = true
-  try {
-    const res = await homeworkApi.assignments({ page: 1, page_size: 200 })
-    allAssignments.value = res.items || []
-  } catch (e) {
-    allAssignments.value = []
-  } finally {
-    allAssignmentsLoading.value = false
-  }
-}
-
-async function doCopy() {
-  if (!copyTarget.value) return
-  copying.value = true
-  try {
-    await homeworkApi.copyAssignment(copyRow.value.id, {
-      target_class_id: copyTarget.value,
-    })
-    ElMessage.success('任务已复制到目标班级，原班任务保留不动')
-    copyDialog.value = false
-    load()
-  } catch (e) {
-    // 400（相同班级/班级不存在）/403（非任教班级）由全局拦截器提示
-  } finally {
-    copying.value = false
-  }
 }
 
 async function remove(row) {
