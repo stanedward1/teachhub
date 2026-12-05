@@ -1,5 +1,4 @@
 """教学资源业务逻辑：查询、增删。"""
-from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.audit import audit
@@ -7,7 +6,7 @@ from app.models import Resource
 from app.permissions import resolve_school_id_or_400
 from app.schemas import ResourceCreate
 from app.uploads import ensure_upload_path
-from app.utils import to_dict
+from app.utils import get_or_404, to_dict
 
 
 def list_resources(db: Session, keyword: str = "") -> dict:
@@ -46,9 +45,7 @@ def create_resource(db: Session, user, payload: ResourceCreate) -> dict:
 
 def delete_resource(db: Session, user, resource_id: int) -> dict:
     """删除教学资源。"""
-    x = db.get(Resource, resource_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, Resource, resource_id, detail="记录不存在")
     db.delete(x)
     audit(db, user, "delete_resource", target=f"资源#{resource_id}")
     db.commit()

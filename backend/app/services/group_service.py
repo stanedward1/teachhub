@@ -54,8 +54,10 @@ from app.services.assignment_access import (
     SCORE_SOURCE_NONE,
     check_teacher_assignment_access,
     display_score_rows,
+    ensure_student_in_class,
     get_student_or_404,
 )
+from app.utils import get_or_404
 
 logger = logging.getLogger("teachhub.group")
 
@@ -425,14 +427,9 @@ def my_group(db: Session, assignment_id: int, user) -> dict:
         HTTPException: 作业不存在 404（跨校同样 404，租户过滤）；学生跨班 403；
         学生档案不存在 404；退学 403。
     """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     stu = _get_student_or_404(db, user)
-    # 判班用档案 class_id（与互评侧同口径）：转班瞬间 User.class_id 与档案可能
-    # 短暂不同步，user 字段预判会出现「同一请求两处结论不一致」
-    if a.class_id != stu.class_id:
-        raise HTTPException(status_code=403, detail="无权访问其他班级的任务")
+    ensure_student_in_class(a, stu)
 
     if a.group_seed is None:
         return {"grouped": False, "enabled": False}
@@ -515,12 +512,9 @@ def rename_group(db: Session, assignment_id: int, payload: dict, user) -> dict:
     Returns:
         ``{ok, group_id, name}``（新组名，全组下一次拉取即生效）。
     """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     stu = _get_student_or_404(db, user)
-    if a.class_id != stu.class_id:
-        raise HTTPException(status_code=403, detail="无权访问其他班级的任务")
+    ensure_student_in_class(a, stu)
 
     membership = (
         db.query(AssignmentGroupMember)
@@ -546,9 +540,7 @@ def rename_group(db: Session, assignment_id: int, payload: dict, user) -> dict:
     if _duplicate_name_exists(db, assignment_id, name, membership.group_id):
         raise HTTPException(status_code=409, detail="组名与现有小组重名，请换一个")
 
-    group = db.get(AssignmentGroup, membership.group_id)
-    if group is None:
-        raise HTTPException(status_code=404, detail="小组不存在")
+    group = get_or_404(db, AssignmentGroup, membership.group_id, detail="小组不存在")
 
     group.name = name
     group.renamed_by = stu.id
@@ -590,9 +582,7 @@ def teacher_rename_group(
     Returns:
         ``{ok, group_id, name}``（新组名，学生端/教师端下一次拉取即生效）。
     """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     check_teacher_assignment_access(db, user, a)
 
     if a.group_seed is None:
@@ -646,9 +636,7 @@ def assignment_groups(db: Session, assignment_id: int, user) -> dict:
         groups: [{id, seq, name, member_count, submitted_count, completion_rate,
         renamed_by_name, members: [...]}]}``；未启用分组 ⇒ ``{grouped: false, groups: []}``。
     """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     check_teacher_assignment_access(db, user, a)
 
     if a.group_seed is None:

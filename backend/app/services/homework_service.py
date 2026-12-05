@@ -47,7 +47,7 @@ from app.permissions import (
     get_student_by_account,
     get_teacher_class_ids,
 )
-from app.utils import normalize_page, to_dict
+from app.utils import get_or_404, normalize_page, to_dict
 from app.uploads import ensure_upload_path, resolve_upload_path
 from app.services.assignment_access import (
     check_teacher_assignment_access,
@@ -367,9 +367,7 @@ def ai_grade_submission(db: Session, submission_id: int, user: User) -> dict:
     Raises:
         HTTPException: 提交不存在 404；非本班且非创建者教师 403。
     """
-    s = db.get(Submission, submission_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="提交不存在")
+    s = get_or_404(db, Submission, submission_id, detail="提交不存在")
     a = db.get(Assignment, s.assignment_id)
     check_teacher_assignment_access(db, user, a)
 
@@ -439,9 +437,7 @@ def ai_grade_assignment(db: Session, assignment_id: int, user: User) -> dict:
     Returns:
         ``{queued, skipped, already_graded, reason}``
     """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     check_teacher_assignment_access(db, user, a)
 
     submission_ids = _assignment_submission_ids(db, assignment_id)
@@ -513,9 +509,7 @@ def ai_grade_progress(db: Session, assignment_id: int, user: User) -> dict:
     Raises:
         HTTPException: 作业不存在 404；非本班且非创建者教师 403。
     """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     check_teacher_assignment_access(db, user, a)
 
     submission_ids = _assignment_submission_ids(db, assignment_id)
@@ -602,9 +596,7 @@ def list_assignments(
 
 
 def get_assignment(db: Session, assignment_id: int, user: User) -> dict:
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     _check_student_access(a, user)
     check_teacher_assignment_access(db, user, a)
     d = to_dict(a)
@@ -684,9 +676,7 @@ def create_assignment(
 
 
 def update_assignment(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     ensure_creator_or_admin(user, a.created_by, detail="只能编辑自己创建的任务")
     # 待删文件先暂存，`db.commit()` 成功之后才动磁盘（RBT-71）：
     # 本函数在附件同步之后还有 3 个 400/403 分支（目标班级不存在 / 已毕业 / 非自己带的班），
@@ -745,9 +735,7 @@ def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) 
     - 分组按新班重跑 ``auto_group``，**源任务组名按 seq 对位沿用**（组数变化多退少补，
       2026-11-30：组名不丢失）。
     """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     ensure_creator_or_admin(user, a.created_by, detail="只能复制自己创建的任务")
 
     target_cid = payload.get("target_class_id")
@@ -851,9 +839,7 @@ def copy_targets(db: Session, assignment_id: int, user: User) -> dict:
       title + content 三元组、租户注入限本校、**不限创建者**）：一条 ``in_`` 批量查询
       命中全部重复班级（RBT-73 精神，不做循环单查）。
     """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     ensure_creator_or_admin(user, a.created_by, detail="只能复制自己创建的任务")
 
     if is_any_admin(user):
@@ -889,9 +875,7 @@ def copy_targets(db: Session, assignment_id: int, user: User) -> dict:
 
 
 def delete_assignment(db: Session, assignment_id: int, user: User) -> dict:
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     ensure_creator_or_admin(user, a.created_by, detail="只能删除自己创建的任务")
     # 先记下附件路径，提交成功后再删文件（RBT-71）。已删的行不会再被读到，
     # 晚删几百毫秒没有副作用；反过来（先删文件）一旦 commit 失败就是不可逆丢文件。
@@ -911,9 +895,7 @@ def list_submissions(
     page: int | None = None,
     page_size: int | None = None,
 ) -> dict:
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     _check_student_access(a, user)
     check_teacher_assignment_access(db, user, a)
     # 🔴 select() 而非 db.query()：见 list_assignments 的同款说明（RBT-68）
@@ -973,9 +955,7 @@ def unsubmitted_students(db: Session, assignment_id: int, user: User) -> dict:
         ``{ assignment_id, assignment_title, total, submitted_count,
              unsubmitted_count, items: [{id, name, student_no}] }``
     """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     # 教师只能查看自己负责班级的作业，管理员/超管不受限
     check_teacher_assignment_access(db, user, a)
 
@@ -1119,9 +1099,7 @@ def score_distribution(db: Session, assignment_id: int, user: User) -> dict:
            scored_count, unscored_count, unsubmitted_count, segments: [...],
            scored_students: [...], unscored_students: [...], unsubmitted: [...] }``
     """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     check_teacher_assignment_access(db, user, a)
 
     # 在籍学生（作业下发班级，排除退学）
@@ -1164,9 +1142,7 @@ def score_distribution(db: Session, assignment_id: int, user: User) -> dict:
 
 def get_submission(db: Session, submission_id: int, user: User) -> dict:
     """获取提交详情（含完整内容 + 教师点评列表）。"""
-    s = db.get(Submission, submission_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="提交不存在")
+    s = get_or_404(db, Submission, submission_id, detail="提交不存在")
     a = db.get(Assignment, s.assignment_id)
     _check_student_access(a, user)
     check_teacher_assignment_access(db, user, a)
@@ -1232,9 +1208,7 @@ def get_submission(db: Session, submission_id: int, user: User) -> dict:
 
 def add_submission_comment(db: Session, submission_id: int, payload: dict, user: User) -> dict:
     """教师对提交添加点评（含可选评分）。"""
-    s = db.get(Submission, submission_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="提交不存在")
+    s = get_or_404(db, Submission, submission_id, detail="提交不存在")
     # 教师只能点评自己班级的提交
     check_teacher_assignment_access(db, user, db.get(Assignment, s.assignment_id))
     # 退学/毕业限制
@@ -1283,9 +1257,7 @@ def delete_submission_comment(db: Session, submission_id: int, comment_id: int, 
     if not is_any_admin(user) and c.teacher_id != user.id:
         raise HTTPException(status_code=403, detail="无权删除该点评")
     # 退学/毕业限制 + 教师只能操作自己班级的提交
-    s = db.get(Submission, submission_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    s = get_or_404(db, Submission, submission_id, detail="记录不存在")
     check_teacher_assignment_access(db, user, db.get(Assignment, s.assignment_id))
     _ensure_submission_operable(db, s)
     db.delete(c)
@@ -1330,9 +1302,7 @@ def _apply_resubmission_ripples(
 
 
 def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     _check_student_access(a, user)
     # 学生档案定位（submissions.student_id 指向 students.id）
     stu = get_student_by_account(db, user)
@@ -1468,9 +1438,7 @@ def my_submissions(db: Session, user: User) -> dict:
 # homework_service 内部辅助；list_excellent / add_comment 经同名转发兼容
 # 既有调用点（routers/homework.py 不变）。
 def mark_excellent(db: Session, submission_id: int, payload: dict, user: User) -> dict:
-    s = db.get(Submission, submission_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="提交不存在")
+    s = get_or_404(db, Submission, submission_id, detail="提交不存在")
     # 教师只能评自己班级的提交为优秀
     check_teacher_assignment_access(db, user, db.get(Assignment, s.assignment_id))
     # 退学/毕业限制
@@ -1495,9 +1463,7 @@ def mark_excellent(db: Session, submission_id: int, payload: dict, user: User) -
 def unmark_excellent(db: Session, submission_id: int, user: User) -> dict:
     # 先做租户可见性 + 归属校验（`db.get(Submission)` 带租户过滤，跨校直接 404），
     # 再以全局口径取优秀作品行 —— 顺序不能反，否则「查不到提交」会绕过权限校验。
-    s = db.get(Submission, submission_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="提交不存在")
+    s = get_or_404(db, Submission, submission_id, detail="提交不存在")
     check_teacher_assignment_access(db, user, db.get(Assignment, s.assignment_id))
     _ensure_submission_operable(db, s)
     e = excellent_service.find_of_submission(db, submission_id)
@@ -1514,9 +1480,7 @@ add_comment = excellent_service.add_comment
 
 
 def get_excellent(db: Session, excellent_id: int, user: User) -> dict:
-    e = db.get(ExcellentWork, excellent_id)
-    if not e:
-        raise HTTPException(status_code=404, detail="作品不存在")
+    e = get_or_404(db, ExcellentWork, excellent_id, detail="作品不存在")
     # 班级可见性（RBT-34）：下面的返回体含学生姓名/头像、教师评语与 AI 评语全文
     a = excellent_service.ensure_visible(db, e, user)
     s = db.get(Submission, e.submission_id)

@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models import Classroom, ClassTeacher, School, Student, User
+from app.utils import get_or_404
 
 logger = logging.getLogger("teachhub.permissions")
 
@@ -65,9 +66,7 @@ def ensure_student_operable(db: Session, student_id: int) -> Student:
 
     返回对应的 Student 实例，供调用方复用。
     """
-    student = db.get(Student, student_id)
-    if not student:
-        raise HTTPException(status_code=404, detail="学生不存在")
+    student = get_or_404(db, Student, student_id, detail="学生不存在")
     _raise_if_student_inoperable(db, student)
     return student
 
@@ -96,9 +95,7 @@ def ensure_student_visible(
     if check_operable and operable_first:
         student = ensure_student_operable(db, student_id)
     else:
-        student = db.get(Student, student_id)
-        if not student:
-            raise HTTPException(status_code=404, detail="学生不存在")
+        student = get_or_404(db, Student, student_id, detail="学生不存在")
     if not is_any_admin(user) and not is_student_in_teacher_classes(db, user.id, student_id):
         raise HTTPException(status_code=403, detail=detail_403)
     if check_operable and not operable_first:
@@ -111,9 +108,7 @@ def ensure_class_operable(db: Session, class_id: int) -> Classroom:
 
     班级已毕业 -> 403；班级不存在 -> 404。返回 Classroom 实例。
     """
-    cls = db.get(Classroom, class_id)
-    if not cls:
-        raise HTTPException(status_code=404, detail="班级不存在")
+    cls = get_or_404(db, Classroom, class_id, detail="班级不存在")
     if cls.is_graduated:
         raise HTTPException(status_code=403, detail="该班级已毕业，无法进行操作")
     return cls

@@ -47,6 +47,7 @@ from sqlalchemy.orm import Session
 
 from app.audit import audit
 from app.models import Classroom, School, Setting, Student
+from app.utils import get_or_404
 from app.permissions import is_platform_admin, resolve_school_id_or_400
 
 logger = logging.getLogger("teachhub.promotion")
@@ -139,10 +140,7 @@ def _student_counts(db: Session, class_ids: list[int]) -> dict[int, int]:
 
 
 def _school_or_404(db: Session, school_id: int) -> School:
-    school = db.get(School, school_id)
-    if school is None:
-        raise HTTPException(status_code=404, detail="学校不存在")
-    return school
+    return get_or_404(db, School, school_id, detail="学校不存在")
 
 
 def _resolve_school(db: Session, user, requested_school_id: int | None) -> int | None:

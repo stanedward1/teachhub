@@ -44,6 +44,7 @@ from app.models import (
 )
 from app.pagination import paginate
 from app.services.assignment_access import check_teacher_assignment_access
+from app.utils import get_or_404
 
 logger = logging.getLogger("teachhub.ai")
 
@@ -80,9 +81,7 @@ def list_companion_conversations(
 
     page, page_size = normalize_page(page, page_size)
 
-    assignment = db.get(Assignment, assignment_id)
-    if not assignment:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     # 硬校验 ①：非本班（且非创建者）作业直接 403（V-a；同校跨班 ORM 不覆盖，必须显式校验）
     check_teacher_assignment_access(db, user, assignment)
 
@@ -193,10 +192,8 @@ def get_companion_conversation(
         解析班级并填 class_id）；``detail`` 只写 ``student_name`` + ``turn_count``，
         **绝不写对话内容**（会话随作业删、审计不删 ⇒ 防「会话已删、内容残留」矛盾）。
     """
-    conv = db.get(AiCompanionConversation, conversation_id)
     # 校验 ①：会话不存在 ⇒ 404（跨校亦被 ORM 过滤为「不存在」，符合 §14.4 X2）
-    if not conv:
-        raise HTTPException(status_code=404, detail="会话不存在")
+    conv = get_or_404(db, AiCompanionConversation, conversation_id, detail="会话不存在")
 
     assignment = db.get(Assignment, conv.assignment_id)
     # 校验 ②：作业本班可访问（或系该教师所创建）；不可访问一律以 404 收尾（X5，不泄露存在性）。

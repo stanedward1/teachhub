@@ -52,6 +52,7 @@ from app.permissions import (
 )
 from app.utils import (
     clamp_points,
+    get_or_404,
     normalize_page,
     order_direction,
     parse_date_or_400,
@@ -164,9 +165,7 @@ def create_work_log(db: Session, user: User, payload) -> dict:
 
 
 def update_work_log(db: Session, log_id: int, payload: dict, user: User) -> dict:
-    x = db.get(WorkLog, log_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, WorkLog, log_id, detail="记录不存在")
     if not is_any_admin(user) and x.teacher_id != user.id:
         raise HTTPException(status_code=403, detail="无权操作他人的日志")
     if payload.get("date") is not None:
@@ -180,9 +179,7 @@ def update_work_log(db: Session, log_id: int, payload: dict, user: User) -> dict
 
 
 def delete_work_log(db: Session, log_id: int, user: User) -> dict:
-    x = db.get(WorkLog, log_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, WorkLog, log_id, detail="记录不存在")
     if not is_any_admin(user) and x.teacher_id != user.id:
         raise HTTPException(status_code=403, detail="无权操作他人的日志")
     db.delete(x)
@@ -225,9 +222,7 @@ def create_plan(db: Session, model, user: User, payload: dict) -> dict:
 
 
 def update_plan(db: Session, model, item_id: int, payload: dict, user: User) -> dict:
-    x = db.get(model, item_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, model, item_id, detail="记录不存在")
     if not is_any_admin(user) and x.teacher_id != user.id:
         raise HTTPException(status_code=403, detail="无权操作他人的计划")
     for f in ("title", "plan_type", "content"):
@@ -240,9 +235,7 @@ def update_plan(db: Session, model, item_id: int, payload: dict, user: User) -> 
 
 
 def delete_plan(db: Session, model, item_id: int, user: User) -> dict:
-    x = db.get(model, item_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, model, item_id, detail="记录不存在")
     if not is_any_admin(user) and x.teacher_id != user.id:
         raise HTTPException(status_code=403, detail="无权操作他人的计划")
     db.delete(x)
@@ -313,9 +306,7 @@ def update_schedule(db: Session, schedule_id: int, payload: dict, user: User) ->
       乱写归属会把租户隔离写坏；
     - 字段语义为「缺省 = 保持现值」，仅更新请求体里出现的字段。
     """
-    x = db.get(Schedule, schedule_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, Schedule, schedule_id, detail="记录不存在")
     # 毕业限制
     ensure_class_operable(db, x.class_id)
     # 教师只能修改自己负责班级的课程（与 delete_schedule 同口径）
@@ -351,9 +342,7 @@ def update_schedule(db: Session, schedule_id: int, payload: dict, user: User) ->
 
 
 def delete_schedule(db: Session, schedule_id: int, user: User) -> dict:
-    x = db.get(Schedule, schedule_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, Schedule, schedule_id, detail="记录不存在")
     # 毕业限制
     ensure_class_operable(db, x.class_id)
     # 教师只能删除自己负责班级的课程
@@ -411,9 +400,7 @@ def create_activity(db: Session, payload: dict, user: User) -> dict:
 
 
 def delete_activity(db: Session, activity_id: int, user: User) -> dict:
-    x = db.get(Activity, activity_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, Activity, activity_id, detail="记录不存在")
     # 毕业限制
     if x.class_id:
         ensure_class_operable(db, x.class_id)
@@ -473,9 +460,7 @@ def create_talk(db: Session, payload, user: User) -> dict:
 
 
 def delete_talk(db: Session, talk_id: int, user: User) -> dict:
-    x = db.get(Talk, talk_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, Talk, talk_id, detail="记录不存在")
     # 教师只能删除自己班级学生的谈心记录
     _check_student_permission(db, user, x.student_id)
     db.delete(x)
@@ -533,9 +518,7 @@ def create_return_record(db: Session, payload, user: User) -> dict:
 
 
 def delete_return_record(db: Session, record_id: int, user: User) -> dict:
-    x = db.get(ReturnRecord, record_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, ReturnRecord, record_id, detail="记录不存在")
     # 教师只能删除自己班级学生的返校记录
     _check_student_permission(db, user, x.student_id)
     db.delete(x)
@@ -686,9 +669,7 @@ def create_performance(db: Session, payload: dict, user: User) -> dict:
 
 
 def delete_performance(db: Session, performance_id: int, user: User) -> dict:
-    x = db.get(Performance, performance_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, Performance, performance_id, detail="记录不存在")
     # 教师只能删除自己班级学生的表现
     _check_student_permission(db, user, x.student_id)
     db.delete(x)
@@ -824,9 +805,7 @@ def create_student_comment(db: Session, payload: dict, user: User) -> dict:
 
 
 def update_student_comment(db: Session, comment_id: int, payload: dict, user: User) -> dict:
-    x = db.get(StudentComment, comment_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, StudentComment, comment_id, detail="记录不存在")
     # 教师只能修改自己班级学生的评语
     _check_student_permission(db, user, x.student_id)
     if payload.get("content") is not None:
@@ -839,9 +818,7 @@ def update_student_comment(db: Session, comment_id: int, payload: dict, user: Us
 
 
 def delete_student_comment(db: Session, comment_id: int, user: User) -> dict:
-    x = db.get(StudentComment, comment_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, StudentComment, comment_id, detail="记录不存在")
     # 教师只能删除自己班级学生的评语
     _check_student_permission(db, user, x.student_id)
     db.delete(x)

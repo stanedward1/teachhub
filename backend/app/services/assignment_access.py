@@ -15,6 +15,8 @@
   （创建者 ∪ 班主任 ∪ 科任），``homework_service`` 保留同名转发兼容既有调用点；
 - ``get_student_or_404``：学生登录账号 → 学生档案（退学拦截 403），
   **全仓唯一一份**；互评/分组侧经 ``functools.partial`` 绑定各自的 403 文案；
+- ``ensure_student_in_class``：学生侧「任务 ↔ 档案」判班唯一入口（跨班 403，
+  判班必须用档案 class_id 的理由注释真源）；
 - ``_teacher_score_map`` / ``_ai_score_map``：教师终评 / AI 批改分的提交维度
   映射（作业统计与分组总览共用），同样因循环依赖从 ``homework_service``
   下沉至此（``group_service`` 顶层导入，延迟导入清零）；
@@ -84,6 +86,21 @@ def get_student_or_404(db: Session, user, *, detail_403: str) -> Student:
     if stu.is_dropped_out:
         raise HTTPException(status_code=403, detail=detail_403)
     return stu
+
+
+def ensure_student_in_class(assignment: Assignment, student: Student) -> None:
+    """学生侧「任务 ↔ 档案」判班**唯一入口**（跨班 403）。
+
+    🔴 判班必须用**档案** ``student.class_id``，不能用 ``user.class_id``：
+    转班瞬间 ``User.class_id`` 与档案可能短暂不同步，user 字段预判会出现
+    「同一请求两处结论不一致」—— 此理由注释原散落在
+    ``group_service.my_group`` / ``peer_review_service.received_peer_reviews``
+    内联注释里（已漂移），现收敛为唯一真源（REVIEW-2026-12-05-APIFLASK 🟡-1）。
+    403 文案「无权访问其他班级的任务」被前端/测试依赖，不得改动。
+    教师侧判据不同（班主任 ∪ 科任 ∪ 创建者），见 ``check_teacher_assignment_access``。
+    """
+    if assignment.class_id != student.class_id:
+        raise HTTPException(status_code=403, detail="无权访问其他班级的任务")
 
 
 # ---------------- 分数映射（作业统计 / 分组总览共用） ----------------

@@ -55,7 +55,7 @@ from app.services.ai_attachments import (
 )
 from app.services.ai_client import AiClientError, chat_completion
 from app.services.ai_grading import active_credential
-from app.utils import db_today as _db_today, stringify_dates
+from app.utils import db_today as _db_today, get_or_404, stringify_dates
 
 logger = logging.getLogger("teachhub.ai")
 
@@ -786,9 +786,7 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
         raise HTTPException(status_code=403, detail="AI 学伴当前未开放")
 
     # 步骤 2：作业存在 + 越权（跨班 403，零外呼）
-    assignment = db.get(Assignment, assignment_id)
-    if assignment is None:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     homework_service._check_student_access(assignment, user)
 
     # 提问长度：超长**不截断**，直接 400（截断会反转语义，如把否定句截掉）。
@@ -989,9 +987,7 @@ def quota(db: Session, assignment_id: int, user: User) -> dict:
     Raises:
         HTTPException: 404 作业不存在；403 越权（非本班作业）/ 非学生档案。
     """
-    assignment = db.get(Assignment, assignment_id)
-    if assignment is None:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     homework_service._check_student_access(assignment, user)
 
     # 🔴 必须能唯一定位学生（每生配额的稳定身份锚点）；否则 403 而非落到 student_id=0。
@@ -1044,9 +1040,7 @@ def history(db: Session, assignment_id: int, user: User) -> dict:
     """
     # 开关 = 「平台 AND 学校」合并值（docs/DESIGN-AI校级能力.md §3 D6）；
     # 判断移到 assignment 取回之后以拿到 school_id。关 ⇒ 空历史（不 403），既有行为保持。
-    assignment = db.get(Assignment, assignment_id)
-    if assignment is None:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     homework_service._check_student_access(assignment, user)
 
     if not (
@@ -1112,9 +1106,7 @@ def clear(db: Session, assignment_id: int, user: User) -> dict:
     Raises:
         HTTPException: 404 作业不存在；403 越权。
     """
-    assignment = db.get(Assignment, assignment_id)
-    if assignment is None:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     homework_service._check_student_access(assignment, user)
 
     student = None

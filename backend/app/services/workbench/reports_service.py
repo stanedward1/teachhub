@@ -26,6 +26,7 @@ from app.permissions import (
 )
 from app.schemas import ReportSave
 from app.utils import (
+    get_or_404,
     parse_date_or_400,
     to_dict,
 )
@@ -172,9 +173,7 @@ def save_report(db: Session, user, payload: ReportSave) -> dict:
         if not is_teacher_class_owner(db, user.id, class_id):
             raise HTTPException(status_code=403, detail="无权为该班级生成周报")
     if report_id:
-        r = db.get(WeeklyReport, report_id)
-        if not r:
-            raise HTTPException(status_code=404, detail="报告不存在")
+        r = get_or_404(db, WeeklyReport, report_id, detail="报告不存在")
         ensure_class_operable(db, r.class_id)
         if not is_any_admin(user):
             if not is_teacher_class_owner(db, user.id, r.class_id):
@@ -209,9 +208,7 @@ def save_report(db: Session, user, payload: ReportSave) -> dict:
 
 def delete_report(db: Session, user, report_id: int) -> dict:
     """删除周报。"""
-    r = db.get(WeeklyReport, report_id)
-    if not r:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    r = get_or_404(db, WeeklyReport, report_id, detail="记录不存在")
     if not is_any_admin(user):
         if not is_teacher_class_owner(db, user.id, r.class_id):
             raise HTTPException(status_code=403, detail="无权删除该周报")

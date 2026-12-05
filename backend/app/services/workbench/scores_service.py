@@ -41,6 +41,7 @@ from app.services.workbench.importer import (
     run_import,
 )
 from app.utils import (
+    get_or_404,
     normalize_page,
     order_direction,
     safe_append,
@@ -244,9 +245,7 @@ def create_score(db: Session, user, payload: ScoreCreate) -> dict:
 
 def update_score(db: Session, user, score_id: int, payload: ScoreUpdate) -> dict:
     """更新成绩。"""
-    s = db.get(Score, score_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    s = get_or_404(db, Score, score_id, detail="记录不存在")
     ensure_student_visible(db, user, s.student_id, detail_403="无权修改该成绩")
     data = payload.model_dump(exclude_unset=True)
     for f in ("student_id", "subject", "score", "exam_name"):
@@ -271,9 +270,7 @@ def update_score(db: Session, user, score_id: int, payload: ScoreUpdate) -> dict
 
 def delete_score(db: Session, user, score_id: int) -> dict:
     """删除成绩。"""
-    s = db.get(Score, score_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    s = get_or_404(db, Score, score_id, detail="记录不存在")
     ensure_student_visible(db, user, s.student_id, detail_403="无权删除该成绩")
     db.delete(s)
     audit(db, user, "delete_score", target=f"成绩#{score_id}-{student_name(db, s.student_id)}", student_id=s.student_id)

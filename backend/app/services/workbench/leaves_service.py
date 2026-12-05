@@ -1,5 +1,4 @@
 """请假/考勤业务逻辑：查询、增删改。"""
-from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -25,6 +24,7 @@ from app.schemas import (
     LeaveUpdate,
 )
 from app.utils import (
+    get_or_404,
     normalize_page,
     order_direction,
     parse_date_or_400,
@@ -89,9 +89,7 @@ def create_leave(db: Session, user, payload: LeaveCreate) -> dict:
 
 def update_leave(db: Session, user, leave_id: int, payload: LeaveUpdate) -> dict:
     """更新请假记录。"""
-    x = db.get(Leave, leave_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, Leave, leave_id, detail="记录不存在")
     ensure_student_visible(db, user, x.student_id, detail_403="无权修改该请假")
     data = payload.model_dump(exclude_unset=True)
     for f in ("reason", "start_date", "end_date", "status", "image"):
@@ -106,9 +104,7 @@ def update_leave(db: Session, user, leave_id: int, payload: LeaveUpdate) -> dict
 
 def delete_leave(db: Session, user, leave_id: int) -> dict:
     """删除请假记录。"""
-    x = db.get(Leave, leave_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, Leave, leave_id, detail="记录不存在")
     ensure_student_visible(db, user, x.student_id, detail_403="无权删除该请假")
     db.delete(x)
     audit(db, user, "delete_leave", target=f"请假#{leave_id}-{student_name(db, x.student_id)}", student_id=x.student_id, detail=f"事由：{x.reason or '未填写'}")

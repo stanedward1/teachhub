@@ -30,6 +30,24 @@ def to_dict(obj):
     return {c.name: getattr(obj, c.name) for c in obj.__table__.columns}
 
 
+def get_or_404(db: Session, model, ident, *, detail: str):
+    """按主键取单行；不存在 ⇒ 404 ``detail``（全仓 get-or-404 样板的唯一出口）。
+
+    🔴 只包装 ``Session.get``，**不改取数机制**：租户过滤对 get 路径同样生效，
+    「跨校不可见 ⇒ 404」语义与各调用点既有行为完全一致（2026-12-05 收敛自
+    REVIEW-2026-12-05-APIFLASK 🟡-2，约百处 ``if not x: raise 404`` 样板）。
+
+    适用边界：仅限「按主键取单行 + 记录不存在」判据。复杂过滤查询
+    （``query().filter(...)`` + 组合条件）的 404 判据各不相同（引用不存在 ≠
+    记录不存在），**不得**套用本函数强行收敛。
+    ``detail`` 无默认值 —— 404 文案被测试/前端依赖，必须由调用方显式传入。
+    """
+    obj = db.get(model, ident)
+    if obj is None:
+        raise HTTPException(status_code=404, detail=detail)
+    return obj
+
+
 def stringify_dates(d: dict) -> dict:
     """把 dict 中的 ``date`` / ``datetime`` 值转为 ISO 字符串（原地修改并返回）。
 

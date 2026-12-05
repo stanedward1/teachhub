@@ -56,9 +56,10 @@ from app.models import Assignment, PeerReview, Student, Submission
 from app.pagination import paginate
 from app.services.assignment_access import (
     check_teacher_assignment_access,
+    ensure_student_in_class,
     get_student_or_404,
 )
-from app.utils import normalize_page, to_dict
+from app.utils import get_or_404, normalize_page, to_dict
 
 logger = logging.getLogger("teachhub.peer_review")
 
@@ -438,9 +439,7 @@ def assign_peer_reviews(db: Session, assignment_id: int, payload: dict, user) ->
         ``{assigned, reviewers, per_submission, effective_n, downgraded}``；
         补分配路径另含 ``{supplemented, new_students, message}``。
     """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     _check_teacher_access(db, user, a)
 
     n = payload.get("n")
@@ -681,9 +680,7 @@ def list_assignment_peer_reviews(
     db: Session, assignment_id: int, user, page: int, page_size: int
 ) -> dict:
     """教师查看该作业的互评明细（reviewer 实名 + 被评学生名），paginate 分页。"""
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     _check_teacher_access(db, user, a)
 
     page, page_size = normalize_page(page, page_size)
@@ -718,9 +715,7 @@ def list_assignment_peer_reviews(
 
 def peer_review_progress(db: Session, assignment_id: int, user) -> dict:
     """教师互评进度看板（F8）：完成率、未完成名单、每份作品的收评数。"""
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     _check_teacher_access(db, user, a)
 
     rows = _effective_rows(db, assignment_id)
@@ -791,12 +786,8 @@ def peer_review_progress(db: Session, assignment_id: int, user) -> dict:
 
 def list_submission_peer_reviews(db: Session, submission_id: int, user) -> dict:
     """教师查看单份提交的全部互评（含均分；含 invalidated 行便于审计追溯）。"""
-    s = db.get(Submission, submission_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="提交不存在")
-    a = db.get(Assignment, s.assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    s = get_or_404(db, Submission, submission_id, detail="提交不存在")
+    a = get_or_404(db, Assignment, s.assignment_id, detail="任务不存在")
     _check_teacher_access(db, user, a)
 
     rows = (
@@ -821,12 +812,8 @@ def delete_peer_review(db: Session, peer_review_id: int, user) -> dict:
 
     已失效的行重复删除幂等 200（不重复补分）；物理不删除，保留审计追溯。
     """
-    row = db.get(PeerReview, peer_review_id)
-    if not row:
-        raise HTTPException(status_code=404, detail="互评记录不存在")
-    a = db.get(Assignment, row.assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    row = get_or_404(db, PeerReview, peer_review_id, detail="互评记录不存在")
+    a = get_or_404(db, Assignment, row.assignment_id, detail="任务不存在")
     _check_teacher_access(db, user, a)
 
     if row.status != STATUS_INVALIDATED:
@@ -971,14 +958,15 @@ def submit_peer_review(db: Session, peer_review_id: int, payload: dict, user) ->
     权限：非本人任务 / 非本班 403；路径 id 不存在（含跨校不可见）404。
     """
     stu = _get_student_or_404(db, user)
-    row = db.get(PeerReview, peer_review_id)
-    if not row:
-        raise HTTPException(status_code=404, detail="互评任务不存在")
+    row = get_or_404(db, PeerReview, peer_review_id, detail="互评任务不存在")
     if row.reviewer_student_id != stu.id:
         raise HTTPException(status_code=403, detail="无权提交他人的互评任务")
     a = db.get(Assignment, row.assignment_id)
-    if not a or a.class_id != stu.class_id:
+    # 悬空数据（作业行已删而互评行残留）沿用历史 403 口径，非 404 —— 原实现
+    # 「任务行不在」与「跨班」共用一句 403，收敛时保留两种错的各自语义。
+    if a is None:
         raise HTTPException(status_code=403, detail="无权访问其他班级的任务")
+    ensure_student_in_class(a, stu)
     if row.status == STATUS_SUBMITTED:
         raise HTTPException(status_code=409, detail="该互评任务已提交，请勿重复提交")
     if row.status == STATUS_INVALIDATED:
@@ -1016,14 +1004,9 @@ def received_peer_reviews(db: Session, assignment_id: int, user) -> dict:
     解锁判定**实时**进行（§1.4 防逃逸）：先完成全部分配份数才解锁；
     未解锁 / 该作业未开启互评 → 409（进度写进 detail 供前端展示）。
     """
-    a = db.get(Assignment, assignment_id)
-    if not a:
-        raise HTTPException(status_code=404, detail="任务不存在")
+    a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     stu = _get_student_or_404(db, user)
-    # 判班用档案 class_id（与 submit_peer_review 同口径）：转班瞬间 User.class_id
-    # 与档案可能短暂不同步，user 字段预判会出现「同一请求两处结论不一致」
-    if a.class_id != stu.class_id:
-        raise HTTPException(status_code=403, detail="无权访问其他班级的任务")
+    ensure_student_in_class(a, stu)
 
     _ensure_unlocked(db, stu.id, assignment_id)
 

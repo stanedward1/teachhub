@@ -53,7 +53,7 @@ from app.services.student_account import build_student_user, student_account_con
 from app.services.student_serialization import student_out, students_out
 from app.services.uploads_service import save_avatar
 from app.security import hash_password, validate_password_strength
-from app.utils import normalize_page, order_direction, parse_date_or_400, safe_append, to_dict
+from app.utils import get_or_404, normalize_page, order_direction, parse_date_or_400, safe_append, to_dict
 
 
 
@@ -129,9 +129,7 @@ def update_school(db: Session, user: User, school_id: int, payload: dict) -> dic
     """更新学校信息（仅平台超管）。"""
     if not is_platform_admin(user):
         raise HTTPException(status_code=403, detail="只有平台超管可以修改学校")
-    s = db.get(School, school_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="学校不存在")
+    s = get_or_404(db, School, school_id, detail="学校不存在")
     new_code = payload.get("code")
     if new_code and new_code != s.code:
         ensure_school_code_unique(db, new_code)
@@ -147,9 +145,7 @@ def delete_school(db: Session, user: User, school_id: int) -> dict:
     """删除学校（仅平台超管，存在班级时拒绝）。"""
     if not is_platform_admin(user):
         raise HTTPException(status_code=403, detail="只有平台超管可以删除学校")
-    s = db.get(School, school_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    s = get_or_404(db, School, school_id, detail="记录不存在")
     # 有班级或学生的学校禁止删除，避免产生孤儿数据
     if db.query(Classroom).filter(Classroom.school_id == s.id).count():
         raise HTTPException(status_code=400, detail="该校仍有班级数据，请先停用而非删除")
@@ -179,9 +175,7 @@ def set_school_status(db: Session, user: User, school_id: int, payload: dict) ->
     status = payload.get("status")
     if status not in ("active", "disabled"):
         raise HTTPException(status_code=400, detail="状态值应为 active 或 disabled")
-    s = db.get(School, school_id)
-    if not s:
-        raise HTTPException(status_code=404, detail="学校不存在")
+    s = get_or_404(db, School, school_id, detail="学校不存在")
     s.status = status
     audit(db, user, "set_school_status", target=f"学校#{school_id}-{status}")
     db.commit()
@@ -290,9 +284,7 @@ def create_classroom(db: Session, user: User, payload: dict) -> dict:
 
 def update_classroom(db: Session, user: User, class_id: int, payload: dict) -> dict:
     """更新班级信息。"""
-    c = db.get(Classroom, class_id)
-    if not c:
-        raise HTTPException(status_code=404, detail="班级不存在")
+    c = get_or_404(db, Classroom, class_id, detail="班级不存在")
     # 教师只能修改自己可操作的班级（班主任或科任）
     ensure_class_owner_or_admin(db, user, class_id, detail="无权修改该班级")
     # 教师不能修改班级对应的教师。判定用**值比较**，不能用「请求体里有没有这个键」：
@@ -330,9 +322,7 @@ def delete_classroom(db: Session, user: User, class_id: int) -> dict:
     """
     if not is_any_admin(user):
         raise HTTPException(status_code=403, detail="只有管理员可以删除班级")
-    c = db.get(Classroom, class_id)
-    if not c:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    c = get_or_404(db, Classroom, class_id, detail="记录不存在")
     # 外键 RESTRICT 子表守卫：任一有数据即拒绝删除（对齐 delete_school 的防孤儿口径）
     _blocking_children = (
         (Student, Student.class_id, "学生"),
@@ -360,9 +350,7 @@ def delete_classroom(db: Session, user: User, class_id: int) -> dict:
 # ---------------- 班级教师（班主任 + 科任） ----------------
 def list_class_teachers(db: Session, user: User, class_id: int) -> dict:
     """查看班级的教师（班主任 + 科任老师）。一次批量查询教师，避免逐条 db.get 的 N+1。"""
-    c = db.get(Classroom, class_id)
-    if not c:
-        raise HTTPException(status_code=404, detail="班级不存在")
+    c = get_or_404(db, Classroom, class_id, detail="班级不存在")
     ensure_class_owner_or_admin(db, user, class_id, detail="无权查看该班级教师")
     cts = db.query(ClassTeacher).filter(ClassTeacher.class_id == class_id).all()
     teacher_ids = {ct.teacher_id for ct in cts}
@@ -389,9 +377,7 @@ def add_class_teacher(db: Session, user: User, class_id: int, payload: dict) -> 
     """添加科任老师（仅管理员）。"""
     if not is_any_admin(user):
         raise HTTPException(status_code=403, detail="只有管理员可以配置科任老师")
-    c = db.get(Classroom, class_id)
-    if not c:
-        raise HTTPException(status_code=404, detail="班级不存在")
+    c = get_or_404(db, Classroom, class_id, detail="班级不存在")
     teacher_id = payload.get("teacher_id")
     t = db.get(User, teacher_id)
     if not t or t.role != "teacher":
@@ -422,8 +408,7 @@ def remove_class_teacher(db: Session, user: User, class_id: int, teacher_id: int
     # 见 docs/REVIEW-2026-09-25-code-audit.md P1-A）。
     # `Classroom` 含 `school_id` ⇒ `db.get` 走 `do_orm_execute` 注入，跨校直接 404。
     # 口径与同文件 `add_class_teacher` 一致。
-    if db.get(Classroom, class_id) is None:
-        raise HTTPException(status_code=404, detail="班级不存在")
+    get_or_404(db, Classroom, class_id, detail="班级不存在")
     ct = db.query(ClassTeacher).filter(
         ClassTeacher.class_id == class_id, ClassTeacher.teacher_id == teacher_id
     ).first()

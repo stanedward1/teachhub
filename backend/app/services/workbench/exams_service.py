@@ -13,7 +13,7 @@ from app.uploads import (
     resolve_upload_path,
     save_upload,
 )
-from app.utils import to_dict
+from app.utils import get_or_404, to_dict
 
 # 试卷允许的文档格式
 _EXAM_EXTS = {".pdf", ".doc", ".docx"}
@@ -73,9 +73,7 @@ def upload_exam(
 
 def update_exam(db: Session, user, exam_id: int, payload: ExamUpdate) -> dict:
     """更新试卷标题 / 类型。"""
-    x = db.get(Exam, exam_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="试卷不存在")
+    x = get_or_404(db, Exam, exam_id, detail="试卷不存在")
     data = payload.model_dump(exclude_unset=True)
     for f in ("title", "exam_type"):
         if f in data and data[f] is not None:
@@ -110,9 +108,7 @@ def download_exam(db: Session, exam_id: int) -> FileResponse:
 
 def delete_exam(db: Session, user, exam_id: int) -> dict:
     """删除试卷及其磁盘文件。"""
-    x = db.get(Exam, exam_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, Exam, exam_id, detail="记录不存在")
     if x.filepath:
         # 同上：删除是**破坏性**操作，非法路径一律跳过（宁可留下垃圾文件，不可删错）
         try:

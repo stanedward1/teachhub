@@ -1,5 +1,4 @@
 """家校沟通记录业务逻辑：查询、增删。"""
-from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -22,6 +21,7 @@ from app.permissions import (
 )
 from app.schemas import CommunicationCreate
 from app.utils import (
+    get_or_404,
     normalize_page,
     order_direction,
     to_dict,
@@ -80,9 +80,7 @@ def create_communication(db: Session, user, payload: CommunicationCreate) -> dic
 
 def delete_communication(db: Session, user, communication_id: int) -> dict:
     """删除沟通记录。"""
-    x = db.get(Communication, communication_id)
-    if not x:
-        raise HTTPException(status_code=404, detail="记录不存在")
+    x = get_or_404(db, Communication, communication_id, detail="记录不存在")
     ensure_student_visible(db, user, x.student_id, detail_403="无权删除该沟通")
     db.delete(x)
     audit(db, user, "delete_communication", target=f"沟通#{communication_id}-{student_name(db, x.student_id)}", student_id=x.student_id)

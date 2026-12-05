@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Classroom, Quiz, QuizAnswer, QuizAttempt, QuizQuestion, Student
 from app.permissions import get_student_by_account, is_any_admin, is_teacher_class_owner
+from app.utils import get_or_404
 
 logger = logging.getLogger("teachhub.quiz")
 
@@ -83,17 +84,11 @@ def _fill_alternatives(standard) -> set[str]:
 # ---------------- 权限与取数 ----------------
 
 def _get_quiz(db: Session, quiz_id: int) -> Quiz:
-    quiz = db.get(Quiz, quiz_id)
-    if quiz is None:
-        raise HTTPException(status_code=404, detail="测验不存在")
-    return quiz
+    return get_or_404(db, Quiz, quiz_id, detail="测验不存在")
 
 
 def _get_class(db: Session, class_id: int) -> Classroom:
-    cls = db.get(Classroom, class_id)
-    if cls is None:
-        raise HTTPException(status_code=404, detail="班级不存在")
-    return cls
+    return get_or_404(db, Classroom, class_id, detail="班级不存在")
 
 
 def _ensure_teacher_access(db: Session, user, quiz: Quiz) -> None:

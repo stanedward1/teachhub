@@ -51,7 +51,7 @@ from app.models import (
 )
 from app.models.user import compute_username_scope
 from app.security import hash_password, validate_password_strength
-from app.utils import gen_student_no, to_dict, normalize_page
+from app.utils import gen_student_no, get_or_404, to_dict, normalize_page
 from app.pagination import paginate
 
 logger = logging.getLogger("teachhub.admin")
@@ -392,9 +392,7 @@ def create_user(db: Session, payload: dict, user: User) -> dict:
 
 
 def update_user(db: Session, user_id: int, payload: dict, user: User) -> dict:
-    u = db.get(User, user_id)
-    if not u:
-        raise HTTPException(status_code=404, detail="用户不存在")
+    u = get_or_404(db, User, user_id, detail="用户不存在")
     # 教师改其他教师/管理员的「姓名 / 角色 / 班级归属」的约束由**路由层**统一执行：
     # `routers/admin.py` 的 `admin_dep = require_school_admin`（仅 school_admin /
     # super_admin 可进入），教师根本到不了本函数。原先这里还有一段
@@ -474,9 +472,7 @@ def update_user(db: Session, user_id: int, payload: dict, user: User) -> dict:
 
 
 def reset_password(db: Session, user_id: int, payload: dict, user: User) -> dict:
-    u = db.get(User, user_id)
-    if not u:
-        raise HTTPException(status_code=404, detail="用户不存在")
+    u = get_or_404(db, User, user_id, detail="用户不存在")
     # 注：原有一段「教师不能重置其他教师/管理员密码」的判断，但本函数只被
     # `routers/admin.py` 的 `admin_dep = require_school_admin`（仅 school_admin /
     # super_admin 可进入）调用，`user.role == "teacher"` 恒为 False（死代码，见
@@ -501,9 +497,7 @@ def reset_password(db: Session, user_id: int, payload: dict, user: User) -> dict
 
 
 def delete_user(db: Session, user_id: int, user: User) -> dict:
-    u = db.get(User, user_id)
-    if not u:
-        raise HTTPException(status_code=404, detail="用户不存在")
+    u = get_or_404(db, User, user_id, detail="用户不存在")
     # 不能删除自己
     if u.id == user.id:
         raise HTTPException(status_code=400, detail="不能删除当前登录账号")

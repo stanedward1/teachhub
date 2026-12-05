@@ -38,7 +38,7 @@ from app.models import (
 )
 from app.pagination import paginate
 from app.permissions import get_teacher_class_ids
-from app.utils import normalize_page, to_dict
+from app.utils import get_or_404, normalize_page, to_dict
 
 # 优秀作品「互评」评论长度上限。`WorkComment.content` 是 Text（库层无上限），
 # 若不在服务层挡，任意 id + 一兆字符串就能写进库（RBT-34）。
@@ -111,6 +111,9 @@ def ensure_visible(db: Session, e: ExcellentWork, user: User) -> Assignment:
     而 `ExcellentWork.id` 可枚举 —— 对越权访问不应泄露存在性。
     """
     s = db.get(Submission, e.submission_id)
+    # ⚠️ 此处不用 get_or_404 收敛：两个 get（Submission/Assignment）经条件表达式合并为
+    # 一个 404 判据（任一缺失 ⇒ 作品行是孤儿，与「不可见」同口径 404），非「单行 get +
+    # 紧跟 raise」的两步形态，强收会拆散孤儿语义（REVIEW-2026-12-05-APIFLASK 跳过项）。
     a = db.get(Assignment, s.assignment_id) if s else None
     if a is None:
         # 提交/作业已不存在 ⇒ 作品行本身是孤儿，与「不可见」同样处理
@@ -197,9 +200,7 @@ def list_excellent(db: Session, page: int, page_size: int, user: User) -> dict:
 
 
 def add_comment(db: Session, excellent_id: int, payload: dict, user: User) -> dict:
-    ew = db.get(ExcellentWork, excellent_id)
-    if not ew:
-        raise HTTPException(status_code=404, detail="作品不存在")
+    ew = get_or_404(db, ExcellentWork, excellent_id, detail="作品不存在")
     # 班级可见性（RBT-34）：写路径同样要判，否则 POST 任意 id 就能跨班写评论
     ensure_visible(db, ew, user)
     content = (payload.get("content") or "").strip()
