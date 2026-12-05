@@ -68,8 +68,16 @@ def update_assignment(
 def copy_assignment(
     assignment_id: int, payload: dict, user=Depends(require_teacher), db: Session = Depends(get_db)
 ):
-    """复制任务到该教师任教的其他班级：原班任务保留不动，目标班生成内容相同的新任务（提交不复制、组名按 seq 沿用）。"""
+    """复制任务到该教师任教的其他班级：原班任务保留不动，目标班生成内容相同的新任务（提交不复制、组名按 seq 沿用、截止时间可覆盖）。"""
     return homework_service.copy_assignment(db, assignment_id, payload, user)
+
+
+@router.get("/assignments/{assignment_id}/copy-targets")
+def assignment_copy_targets(
+    assignment_id: int, user=Depends(require_teacher), db: Session = Depends(get_db)
+):
+    """复制弹窗候选班级：教师负责的未毕业班（排除源班），逐班带 has_duplicate 查重标记（口径唯一真源=copy_assignment 的 409 闸，不限创建者）。"""
+    return homework_service.copy_targets(db, assignment_id, user)
 
 
 @router.delete("/assignments/{assignment_id}")

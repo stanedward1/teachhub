@@ -40,14 +40,19 @@ from app.models.ai import STATUS_PENDING, STATUS_SUCCESS
 from app.permissions import (
     is_any_admin,
     ensure_class_operable,
+    ensure_class_owner_or_admin,
+    ensure_creator_or_admin,
     ensure_student_operable,
     get_student_avatar,
     get_student_by_account,
     get_teacher_class_ids,
-    is_teacher_class_owner,
 )
 from app.utils import normalize_page, to_dict
 from app.uploads import ensure_upload_path, resolve_upload_path
+from app.services.assignment_access import (
+    check_teacher_assignment_access,
+    display_score_rows,
+)
 from app.services import ai_grading
 from app.services import group_service
 from app.services import peer_review_service
@@ -66,26 +71,9 @@ def _check_student_access(assignment: Assignment, user: User):
         raise HTTPException(status_code=403, detail="无权访问该任务")
 
 
-def check_teacher_assignment_access(db: Session, user: User, assignment: Assignment):
-    """教师可访问「自己负责班级」的作业/提交，或**自己创建**的作业；管理员不受限。
-
-    🔴 「创建者保留管理权」（2026-10-09 用户拍板）：``assignment.created_by`` 与
-    「班主任 ∪ 科任」（``is_teacher_class_owner``）**并列**为放行条件，满足其一即可。
-    理由：写路径本来就认创建者（``update_assignment`` / ``delete_assignment`` 里的
-    ``a.created_by != user.id and not is_any_admin(user)`` 判断），读路径若不认，会出现
-    「能改能删、却打不开」的自相矛盾（同类缺陷模式见 D-403-1）。
-    ⚠️ 非越权：``school_id`` 仍由 ORM 事件注入，跨校不可见。
-    ⚠️ 副作用：创建者即使已不带该班，也**能触发该作业的 AI 批改**（消耗学校/平台额度）
-    —— 与写路径「能改能删」一致，属「创建者保留管理权」口径的必然结果。
-    """
-    if assignment is None:
-        return
-    if user.role == "teacher":
-        if is_teacher_class_owner(db, user.id, assignment.class_id):
-            return
-        if assignment.created_by is not None and assignment.created_by == user.id:
-            return
-        raise HTTPException(status_code=403, detail="无权访问其他班级的任务")
+# check_teacher_assignment_access 已下沉至中立模块 app.services.assignment_access
+# （见该模块 docstring：peer_review/group/ai_companion_teacher 顶层导入零循环风险）。
+# 此处顶层导入即同名转发，既有调用点与测试不受影响 —— 唯一真源在 assignment_access。
 
 
 def _ensure_submission_operable(db: Session, submission: Submission):
@@ -686,8 +674,7 @@ def create_assignment(
     # 毕业限制：毕业班级不可再布置作业
     ensure_class_operable(db, class_id)
     # 教师只能给自己负责的班级布置作业
-    if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, class_id):
-        raise HTTPException(status_code=403, detail="只能给自己负责的班级布置作业")
+    ensure_class_owner_or_admin(db, user, class_id, detail="只能给自己负责的班级布置作业")
 
     a = Assignment(
         title=title,
@@ -725,8 +712,7 @@ def update_assignment(db: Session, assignment_id: int, payload: dict, user: User
     a = db.get(Assignment, assignment_id)
     if not a:
         raise HTTPException(status_code=404, detail="任务不存在")
-    if a.created_by != user.id and not is_any_admin(user):
-        raise HTTPException(status_code=403, detail="只能编辑自己创建的任务")
+    ensure_creator_or_admin(user, a.created_by, detail="只能编辑自己创建的任务")
     # 待删文件先暂存，`db.commit()` 成功之后才动磁盘（RBT-71）：
     # 本函数在附件同步之后还有 3 个 400/403 分支（目标班级不存在 / 已毕业 / 非自己带的班），
     # 而前端编辑弹窗是「整行原样提交」（附带 attachments）。先前先删文件再校验 ⇒
@@ -745,8 +731,7 @@ def update_assignment(db: Session, assignment_id: int, payload: dict, user: User
         # 毕业限制：不可将作业转移到已毕业班级
         ensure_class_operable(db, new_cid)
         # 教师只能将作业转移到自己负责的班级
-        if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, new_cid):
-            raise HTTPException(status_code=403, detail="只能将任务转移到自己负责的班级")
+        ensure_class_owner_or_admin(db, user, new_cid, detail="只能将任务转移到自己负责的班级")
         a.class_id = new_cid
         # 🔴 跨校转班必须**同步租户归属**（RBT-58）：`with_loader_criteria` 按 `school_id`
         # 过滤，只改 `class_id` 会把作业留在原校的租户分区里 —— 目标校教师看不到（被过滤），
@@ -788,8 +773,7 @@ def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) 
     a = db.get(Assignment, assignment_id)
     if not a:
         raise HTTPException(status_code=404, detail="任务不存在")
-    if a.created_by != user.id and not is_any_admin(user):
-        raise HTTPException(status_code=403, detail="只能复制自己创建的任务")
+    ensure_creator_or_admin(user, a.created_by, detail="只能复制自己创建的任务")
 
     target_cid = payload.get("target_class_id")
     if isinstance(target_cid, bool) or target_cid is None:
@@ -806,8 +790,7 @@ def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) 
         raise HTTPException(status_code=400, detail="目标班级不存在")
     ensure_class_operable(db, target_cid)
     # 教师只能复制到自己负责的班级（班主任∪科任，与 create_assignment 同判据）
-    if not is_any_admin(user) and not is_teacher_class_owner(db, user.id, target_cid):
-        raise HTTPException(status_code=403, detail="只能将任务复制到自己负责的班级")
+    ensure_class_owner_or_admin(db, user, target_cid, detail="只能将任务复制到自己负责的班级")
 
     # 🔴 目标班已有同标题+同正文的任务 ⇒ 409（RDB-71：唯一性/状态冲突）。
     # 同一份任务学生不必做两遍——前端下拉已把这类班过滤掉，这里兜并发与绕过前端的口子。
@@ -836,11 +819,25 @@ def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) 
         .all()
     ]
 
+    # 🔴 截止时间不再无条件继承（2026-12-04）：payload 显式带 ``deadline`` 键时以调用方
+    # 为准（前端复制弹窗可改可清空——源任务截止时间已过期时默认置空，避免新班一发布
+    # 即过期）；未带该键时维持旧行为（继承源任务），兼容既有调用方与测试。
+    if "deadline" in payload:
+        raw_deadline = payload.get("deadline")
+        if raw_deadline is not None:
+            if isinstance(raw_deadline, bool) or not isinstance(raw_deadline, str):
+                raise HTTPException(status_code=400, detail="截止时间格式不合法")
+            raw_deadline = raw_deadline.strip()
+            if not raw_deadline:
+                raw_deadline = None
+    else:
+        raw_deadline = a.deadline
+
     new_payload = {
         "title": a.title,
         "description": a.description,
         "content": a.content,
-        "deadline": a.deadline,
+        "deadline": raw_deadline,
         "short_name": a.short_name,
         "class_id": target_cid,
         "attachments": [
@@ -867,12 +864,60 @@ def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) 
     return d
 
 
+def copy_targets(db: Session, assignment_id: int, user: User) -> dict:
+    """复制弹窗候选班级（GET /assignments/{id}/copy-targets，2026-12-04）。
+
+    前端不再复刻查重口径（双轴审查 P1：原前端只查本人任务列表，与「不限创建者」
+    口径不一致且 page_size 200 有截断）——候选班与 ``has_duplicate`` 标记唯一真源：
+
+    - 仅创建者（或管理员）可查询；
+    - 候选 = 教师负责（班主任∪科任；管理员放宽为全校未毕业班）、未毕业、非源班；
+    - ``has_duplicate`` 与 ``copy_assignment`` 的 409 查重闸**同一判据**（class_id +
+      title + content 三元组、租户注入限本校、**不限创建者**）：一条 ``in_`` 批量查询
+      命中全部重复班级（RBT-73 精神，不做循环单查）。
+    """
+    a = db.get(Assignment, assignment_id)
+    if not a:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    ensure_creator_or_admin(user, a.created_by, detail="只能复制自己创建的任务")
+
+    if is_any_admin(user):
+        # 管理员与 copy_assignment 的 ensure_class_owner_or_admin 同宽：全校未毕业班皆可
+        rows = db.query(Classroom).filter(Classroom.is_graduated.is_(False)).all()
+        candidate_ids = [c.id for c in rows]
+    else:
+        candidate_ids = get_teacher_class_ids(db, user.id)
+    candidate_ids = [cid for cid in candidate_ids if cid != a.class_id]
+
+    dup_class_ids: set[int] = set()
+    if candidate_ids:
+        dup_class_ids = {
+            cid
+            for (cid,) in db.query(Assignment.class_id)
+            .filter(
+                Assignment.class_id.in_(candidate_ids),
+                Assignment.title == a.title,
+                Assignment.content == a.content,
+            )
+            .all()
+        }
+
+    items = []
+    for cid in candidate_ids:
+        cls = db.get(Classroom, cid)
+        if cls is None or cls.is_graduated:
+            continue  # 已毕业/悬空班静默跳过（与 ensure_class_operable 同口径，但列表语境不报错）
+        items.append(
+            {"id": cls.id, "name": cls.name, "has_duplicate": cid in dup_class_ids}
+        )
+    return {"items": items}
+
+
 def delete_assignment(db: Session, assignment_id: int, user: User) -> dict:
     a = db.get(Assignment, assignment_id)
     if not a:
         raise HTTPException(status_code=404, detail="任务不存在")
-    if a.created_by != user.id and not is_any_admin(user):
-        raise HTTPException(status_code=403, detail="只能删除自己创建的任务")
+    ensure_creator_or_admin(user, a.created_by, detail="只能删除自己创建的任务")
     # 先记下附件路径，提交成功后再删文件（RBT-71）。已删的行不会再被读到，
     # 晚删几百毫秒没有副作用；反过来（先删文件）一旦 commit 失败就是不可逆丢文件。
     pending = [att.filepath for att in a.attachments]
@@ -990,58 +1035,29 @@ def unsubmitted_students(db: Session, assignment_id: int, user: User) -> dict:
     }
 
 
-def _teacher_score_map(db: Session, sub_by_student: dict) -> dict[int, int]:
-    """教师点评分（submission_id -> 最新一条非空 score，按提交维度聚合）。"""
-    teacher_scores: dict[int, int] = {}
-    if not sub_by_student:
-        return teacher_scores
-    comment_rows = (
-        db.query(SubmissionComment.submission_id, SubmissionComment.score)
-        .filter(
-            SubmissionComment.submission_id.in_(sub_by_student.values()),
-            SubmissionComment.score.isnot(None),
-        )
-        .order_by(SubmissionComment.submission_id, SubmissionComment.id.desc())
-        .all()
-    )
-    for sub_id, score in comment_rows:
-        teacher_scores.setdefault(sub_id, score)  # 降序遍历，首次即最新
-    return teacher_scores
-
-
-def _ai_score_map(db: Session, sub_by_student: dict) -> dict[int, int]:
-    """AI 批改分（submission_id -> score）。
-
-    🔴 只有 status=success 且 score 非空才算「有效 AI 分」：pending（批改中）/ failed
-    （失败，error 里可能有中间分）都不得当作成绩参与分段与展示（2026-10-11 契约修复）。
-    """
-    if not sub_by_student:
-        return {}
-    ai_rows = (
-        db.query(AiGradingResult.submission_id, AiGradingResult.score)
-        .execution_options(skip_tenant_filter=True)
-        .filter(
-            AiGradingResult.submission_id.in_(sub_by_student.values()),
-            AiGradingResult.status == STATUS_SUCCESS,
-            AiGradingResult.score.isnot(None),
-        )
-        .all()
-    )
-    return {sub_id: score for sub_id, score in ai_rows}
+# _teacher_score_map / _ai_score_map / display_score_rows 均下沉至
+# app.services.assignment_access（中立模块，见其 docstring）；本模块经顶层导入
+# display_score_rows 消费统一合成入口，分数段管线只保留归段计数层。
 
 
 def _classify_scored_students(
     students: list,
-    sub_by_student: dict,
-    teacher_scores: dict[int, int],
-    ai_scores: dict[int, int],
+    rows: dict[int, dict],
 ) -> tuple[list, list, list, list]:
-    """把在籍学生按「未交 / 已交未评分 / 已评分」分桶，并归段计数。
+    """把在籍学生按「未交 / 已交未评分 / 已评分」分桶，并归段计数（分数段管线层）。
+
+    合成口径（终评→AI→未评分 / 未提交单列）唯一真源已收敛至
+    ``assignment_access.display_score_rows``（与小组总览共用），本函数只做
+    **归段计数层**：分段表与归段逻辑均取自 app.constants（全站唯一真源），
+    本模块不保留副本——此前这里是 `segment_of()` if 链 + `SEGMENTS` 表两份
+    同义表示（S-14），且阈值与教务看板、学情评语各不相同时会造成同一分数
+    不同等级（S-01）。
+
+    Args:
+        students: 在籍学生（决定输出行序与分桶范围）。
+        rows: ``display_score_rows`` 的统一行结构（按 student_id 索引）。
 
     返回 ``(seg_counts, scored_students, unscored_students, unsubmitted)``。
-    分段表与归段逻辑均取自 app.constants（全站唯一真源），本模块不保留副本——
-    此前这里是 `segment_of()` if 链 + `SEGMENTS` 表两份同义表示（S-14），且阈值与
-    教务看板、学情评语各不相同时会造成同一分数不同等级（S-01）。
     """
     seg_counts = [0] * len(SCORE_BANDS)
     scored_students = []
@@ -1049,8 +1065,8 @@ def _classify_scored_students(
     unsubmitted = []
 
     for s in students:
-        sub_id = sub_by_student.get(s.id)
-        if sub_id is None:
+        r = rows.get(s.id)
+        if r is None or not r["submitted"]:
             unsubmitted.append(
                 {
                     "id": s.id,
@@ -1064,10 +1080,10 @@ def _classify_scored_students(
             )
             continue
         # 双评分来源各自独立取出（缺失为 None，前端据此决定该列是否展示）
-        teacher_score = teacher_scores.get(sub_id)
-        ai_score = ai_scores.get(sub_id)
+        teacher_score = r["teacher_score"]
+        ai_score = r["ai_score"]
         # 有效分口径：教师点评分优先，无则 AI 分（两者皆无 = 已提交未评分）
-        score = teacher_score if teacher_score is not None else ai_score
+        score = r["score"]
         if score is None:
             unscored_students.append(
                 {
@@ -1075,7 +1091,7 @@ def _classify_scored_students(
                     "name": s.name,
                     "student_no": s.student_no,
                     # 已提交 ⇒ 有提交记录，供前端「点姓名跳转该生完成情况」
-                    "submission_id": sub_id,
+                    "submission_id": r["submission_id"],
                     "teacher_score": None,
                     "ai_score": None,
                 }
@@ -1089,7 +1105,7 @@ def _classify_scored_students(
                 "name": s.name,
                 "student_no": s.student_no,
                 # 已提交 ⇒ 有提交记录，供前端「点姓名跳转该生完成情况」
-                "submission_id": sub_id,
+                "submission_id": r["submission_id"],
                 # score/segment/segment_label 为兼容旧消费方（柱状图/分段标记）保留
                 "score": score,
                 "segment": idx,
@@ -1142,18 +1158,10 @@ def score_distribution(db: Session, assignment_id: int, user: User) -> dict:
     )
     student_ids = {s.id for s in students}
 
-    # 该作业全部提交（student_id -> submission_id）
-    subs = (
-        db.query(Submission.id, Submission.student_id)
-        .filter(Submission.assignment_id == assignment_id)
-        .all()
-    )
-    sub_by_student = {sid: sub_id for sub_id, sid in subs}
-
-    teacher_scores = _teacher_score_map(db, sub_by_student)
-    ai_scores = _ai_score_map(db, sub_by_student)
+    # 展示层分数合成唯一入口（终评→AI→未评分 / 未提交单列，与小组总览共用同一口径）
+    rows = display_score_rows(db, student_ids, a.id)
     seg_counts, scored_students, unscored_students, unsubmitted = _classify_scored_students(
-        students, sub_by_student, teacher_scores, ai_scores
+        students, rows
     )
 
     segments = [
@@ -1168,7 +1176,7 @@ def score_distribution(db: Session, assignment_id: int, user: User) -> dict:
         "assignment_id": a.id,
         "assignment_title": a.title,
         "total": len(students),
-        "submitted_count": len(student_ids & set(sub_by_student)),
+        "submitted_count": sum(1 for r in rows.values() if r["submitted"]),
         "scored_count": len(scored_students),
         "unscored_count": len(unscored_students),
         "unsubmitted_count": len(unsubmitted),
@@ -1318,6 +1326,39 @@ def delete_submission_comment(db: Session, submission_id: int, comment_id: int, 
     return {"ok": True}
 
 
+def _apply_resubmission_ripples(
+    db: Session,
+    submission_id: int,
+    *,
+    assignment: Assignment | None = None,
+    student: Student | None = None,
+) -> None:
+    """重交涟漪编排（提交失效联动唯一出口）：作废旧 AI 批改 →（可选）D5 补入 → 互评失效补分。
+
+    「学生重交 ⇒ 旧版作品的一切派生结论失效」是领域规则，此前在 ``submit`` 主路径
+    与 IntegrityError 并发兜底路径各内联一份 —— 新增一类联动必须记得**两条路径各插
+    一行**，漏掉兜底路径＝并发双击时联动静默失效（且不会被任何单路径测试暴露）。
+    现收敛为本函数，两条路径各调一行；新增联动只改这里。
+
+    涟漪顺序（固定，勿重排）：
+    1. ``_discard_ai_grading``：旧批改结果不再对应新内容（见下「AI 批改是教师手动
+       触发」注释）；
+    2. ``join_smallest_group``（D5 补入，**仅并发兜底路径**）：兜底路径的 existing
+       是并发对手方建的，本人可能尚未入组；主路径的真·重交在首次提交时已入组，
+       不传 ``assignment``/``student`` 即跳过；
+    3. ``invalidate_reviews_of_submission``：互评是对旧版作品的评价，软失效 + 自动
+       补分（docs/ARCH-2026-11-28-PEER-REVIEW.md §4）。
+
+    🔴 事务契约（RBT-74 / 铁律 6）：三个联动**均不自行 commit**，与调用方的重交写库
+    共用同一个 commit —— 作废失败不能只剩日志，师生不能继续看到旧内容的批改结论；
+    提交与联动同生共死。
+    """
+    _discard_ai_grading(db, submission_id)
+    if assignment is not None and student is not None:
+        group_service.join_smallest_group(db, assignment, student)
+    peer_review_service.invalidate_reviews_of_submission(db, submission_id)
+
+
 def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
     a = db.get(Assignment, assignment_id)
     if not a:
@@ -1356,13 +1397,9 @@ def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
         existing.filename = filename or existing.filename
         # AI 批改是教师手动触发的（§F3），提交接口不再外呼；但学生重交后旧结果已
         # 不再对应当前内容 —— 留着会让师生看到「已批改」，实际批的是旧版本。
-        # 作废必须与本次重交**同一事务**（RBT-74）：放在 commit 之后 + 内部自己 commit，
-        # 一旦作废失败就只剩日志，师生继续看到旧内容的批改结论。
-        _discard_ai_grading(db, existing.id)
-        # 互评同理（docs/ARCH-2026-11-28-PEER-REVIEW.md §4）：互评是对**旧版作品**的
-        # 评价，重交后一律软失效 + 自动补分（新 assigned 行）。同样**不自行 commit**，
-        # 与重交共用下方同一个 commit（铁律 6）。
-        peer_review_service.invalidate_reviews_of_submission(db, existing.id)
+        # 重交涟漪（作废 AI → 互评失效）收敛至 _apply_resubmission_ripples，
+        # 与本次重交**同一事务**（RBT-74），见该函数 docstring。
+        _apply_resubmission_ripples(db, existing.id)
         db.commit()
         _remove_unreferenced_upload_files(db, [replaced])
         db.refresh(existing)
@@ -1402,11 +1439,9 @@ def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
         if filepath:
             existing.filepath = filepath
             existing.filename = filename or existing.filename
-        # 同上（RBT-74）：作废旧批改与本次重交同属一个事务；互评失效补分同口径。
-        # D5 补入同口径：并发路径下本人仍是首次提交（旧提交属并发对手方），同样补入
-        _discard_ai_grading(db, existing.id)
-        group_service.join_smallest_group(db, a, stu)
-        peer_review_service.invalidate_reviews_of_submission(db, existing.id)
+        # 同上（RBT-74）：重交涟漪与本次写库同事务。并发路径下本人仍是首次提交
+        # （旧提交属并发对手方），D5 补入同口径 —— 传 assignment/student 触发补入。
+        _apply_resubmission_ripples(db, existing.id, assignment=a, student=stu)
         db.commit()
         db.refresh(existing)
         return to_dict(existing)
