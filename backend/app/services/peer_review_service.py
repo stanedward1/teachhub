@@ -458,7 +458,7 @@ def assign_peer_reviews(db: Session, assignment_id: int, payload: dict, user) ->
         )
 
     # 分配轮次判定（约定 2）：以「该 assignment 下存在 peer_reviews 行」为准。
-    # 🔴 预检必须 skip_tenant_filter（与 _find_excellent_of_submission 同口径）：唯一约束是全局
+    # 🔴 预检必须 skip_tenant_filter（与 excellent_service.find_of_submission 同口径）：唯一约束是全局
     # 的，NULL/他校归属的历史行租户过滤看不见，预检放行后 INSERT 照样撞键 ⇒ 用户拿到无法自救的 409。
     existing_rows = (
         db.query(PeerReview)

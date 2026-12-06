@@ -451,7 +451,7 @@ def get_student_by_account(db: Session, user: User) -> Student | None:
 
     ```
     grep -rn "skip_tenant_filter=True" app --include=*.py | wc -l
-    # 2026-12 实测 27 行 = 代码调用 25 处 + 本文件 docstring 里的 2 处说明文字
+    # 2026-12 实测 27 行 = 代码调用 20 处 + docstring 里的 7 处说明文字
     ```
 
     （注：``skip_tenant_filter`` 见 ``app/tenant.py::_apply_tenant_filter``。）

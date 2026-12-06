@@ -213,9 +213,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# ⚠️ CORSMiddleware 的注册位置有硬约束：必须在**租户中间件之后**，否则租户中间件对旧版
-# token 的早期 401 会被它包在里层、缺 `Access-Control-Allow-Origin`；但必须**早于日志
-# 中间件**，日志要留在最外层。实际注册点与完整理由见下方 `add_middleware(CORSMiddleware)` 处。
+# ⚠️ 中间件注册顺序有硬约束（Starlette「后注册 = 更外层」；此处指**用户中间件**共 5 层，
+# 注册由内到外，更外层还有框架自带的 `ServerErrorMiddleware`）：
+# 租户 → GZip → CORS → 前端缓存头 → 日志。CORS 若早于租户注册，租户对旧 token 的早期
+# 401 会缺 `Access-Control-Allow-Origin`（探针实测）；日志必须最后注册才在最外层。
+# GZip 先于 CORS 只是沿用既有约定 —— 二者正交（GZip 只改 body 与 `Content-Encoding`、
+# CORS 只改 header），互换注册顺序后跨域头与压缩均正常（探针实测），别写成「压缩会吃
+# 跨域头」。逐层理由见各自的注册点。
 
 # 限流：复用 auth 模块创建的 limiter 实例（slowapi 要求所有被 @limiter.limit 装饰的
 # 路由共享同一个 Limiter 实例，否则计数会各自独立、限流失效）。
@@ -324,9 +328,10 @@ async def tenant_context_middleware(request, call_next):
             reset_tenant(tokens)
 
 
-# GZip 必须注册在 CORS **之前**：Starlette 是「后注册 = 更外层」，这样 CORS 仍是最外层，
-# 预检与早期 401 不会因压缩而丢跨域头。前端静态产物（单文件 1.3MB）靠它把传输量压到约 1/7，
-# 也是线上「页面加载不出来」的首要修复项（详见 docs/DEVELOPMENT.md §7.1）。
+# GZip 注册在 CORS **之前**：Starlette 是「后注册 = 更外层」，这样 CORS 保持在最外层。
+# ⚠️ 别写成「压缩会吃掉跨域头」—— 二者正交（GZip 改 body/`Content-Encoding`、CORS 只改
+# header），互换注册顺序后 ACAO 与 gzip 均正常（探针实测）。前端静态产物（单文件 1.3MB）
+# 靠它把传输量压到约 1/7，也是线上「页面加载不出来」的首要修复项（docs/DEVELOPMENT.md §7.1）。
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 

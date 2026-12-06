@@ -155,9 +155,9 @@
 
 <script setup>
 /**
- * 学生管理页 —— 编排层。原 663 行的巨型组件按职责拆为「编排层 + 5 个子组件」（StudentFormDialog /
- * StudentPasswordDialog / BoardHistoryDialog / BoardTypeChart / StudentAvatarCell），本层只保留工具栏、
- * 学生表格、分页与列表取数/增删逻辑，以及各子组件的编排调用。
+ * 学生管理页 —— 编排层。原 663 行的巨型组件按职责拆为「编排层 + 6 个子组件」（StudentFormDialog /
+ * StudentPasswordDialog / StudentBatchPasswordDialog / BoardHistoryDialog / BoardTypeChart /
+ * StudentAvatarCell），本层只保留工具栏、学生表格、分页与列表取数/增删逻辑，以及各子组件的编排调用。
  */
 import { ref, onMounted, watch } from 'vue'
 import { useDebouncedRef } from '../../composables/useDebouncedRef'

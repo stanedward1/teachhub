@@ -94,9 +94,10 @@ def checkin(db: Session, user: User, payload: AttendanceCheckinIn) -> dict:
     # 被跳过的条数（非本班 / 已退学 / 学生不存在）。
     # 原实现静默 ``continue``，前端拿到 ``{"ok": True, "count": 0}`` 后无条件提示
     # 「点名成功」——当天考勤一条未写库而老师以为记上了（VUE-16 / 教学事故级）。
-    # 现在把它变成可观测字段，由调用方决定如何提示；``count`` 语义保持不变
-    # （仍是成功写入条数，与 ``saved`` 同值冗余，便于前端直读）；``skipped`` 是
-    # 跳过条数，与 ``saved`` 分开统计 —— 两者绝不同值。
+    # 现在把它变成可观测字段，由调用方决定如何提示；``count`` 语义不变（成功写入条数，
+    # 与 ``saved`` 同值冗余，便于前端直读）。``skipped`` 与 ``saved`` **互斥且穷尽**：
+    # 每条去重后的记录非 saved 即 skipped（循环内只有这两条路径），故
+    # ``saved + skipped`` = 去重后记录数；前端用 ``count`` 与名单总数对账，不能只看 ``ok``。
     skipped = 0
     for r in records:
         student_id = r.student_id

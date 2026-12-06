@@ -1066,8 +1066,10 @@ def _call_model(
 
     Args:
         timeout: 单次外呼超时（秒），``None`` 取 `settings.AI_REQUEST_TIMEOUT`。批改走后台
-            线程无人等结果，缺省即可；**同步**链路（`ai_analysis`）必须显式传入自己的更短上限
-            —— 它最坏外呼 2 次，而教师在弹窗里线性等待，单次超时决定「前端会不会先放弃」。
+            线程无人等结果，缺省即可；**同步**链路（`ai_analysis`）显式传入自己的
+            `settings.AI_ANALYSIS_TIMEOUT` —— 它最坏外呼 2 次，而教师在弹窗里线性等待，
+            这个上限必须能独立于后台批改调整。硬约束见 `config.py` 的
+            「``2 × AI_ANALYSIS_TIMEOUT < frontend/src/api/index.js::ANALYSIS_TIMEOUT_MS``」。
 
     🔴 额度记账：一次提交的额度预留只在 `request_grading` 记 **1** 次（按提交数）。本函数若因
     截断而**额外 invoke 一次**，会在重试前调用 `_record_extra_grade_call` 补记 **1** 次（仅当
@@ -1139,9 +1141,10 @@ def grade_submission(db: Session, submission_id: int) -> AiGradingResult:
 
     cred = active_credential(db)
     if cred is None:
-        # 🔴 必须**显式回填 school_id 并 commit**：`_upsert_result` 只 setattr / db.add 不提交，
-        # 而 `_run_grading` 随后 `db.close()` ⇒ 写回被丢弃，结果行**永久停在 pending**（教师端
-        # 一直显示「批改中」、轮询不终止）。与「空提交分支」及 `_run_grading` 兜底同口径。
+        # 🔴 必须**显式回填 school_id 并 commit**：投递前 `_prewrite_pending` 已把该行 commit
+        # 成 pending，而 `_upsert_result` 只 setattr / db.add 不提交，`_run_grading` 随后
+        # `db.close()` ⇒ 这次写回被丢弃，结果行**永久停在 pending**（教师端一直显示「批改中」、
+        # 轮询不终止）。与「空提交分支」及 `_run_grading` 兜底同口径。
         result = _upsert_result(
             db,
             submission_id,

@@ -225,8 +225,11 @@ class AiCompanionAskIn(BaseModel):
 
 
 # ============ 成绩 ============
-# 分数上下界取 `app.constants.SCORE_MIN/SCORE_MAX`（唯一真源，与统计分段共用同一区间）。
-# ⚠️ 别写回裸 `le=150`：统计分段只覆盖 0-100，105/120 分能入库却在看板消失（RBT-37）。
+# 分数上下界取 `app.constants.SCORE_MIN/SCORE_MAX`（与归段同源于 `constants.py`，但是**两套
+# 值**：`segment_index` 只比较 `band["min"]`，不引用这两个常量）。
+# ⚠️ 别写回裸数值。RBT-37 当时是**三处不一致**（看板闭区间遍历 / 导入不校验上界 /
+# `segment_index` 越界语义相反），105/120 分能入库却在看板消失；三处统一到
+# `SCORE_MIN/SCORE_MAX` + `segment_index` 后才收口。
 class ScoreIn(BaseModel):
     student_id: int = Field(..., gt=0)
     subject: str = Field("未分类", max_length=50)
