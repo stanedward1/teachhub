@@ -27,7 +27,6 @@ from app.models import (
     AiGradingResult,
     Assignment,
     AssignmentAttachment,
-    AssignmentGroup,
     Classroom,
     ExcellentWork,
     Student,
@@ -52,6 +51,8 @@ from app.uploads import ensure_upload_path, resolve_upload_path
 from app.services.assignment_access import (
     check_teacher_assignment_access,
     display_score_rows,
+    ensure_student_in_class,
+    get_student_or_404,
 )
 from app.services import ai_grading
 from app.services import excellent_service
@@ -65,9 +66,29 @@ logger = logging.getLogger("teachhub.homework")
 # 优秀作品评论长度上限已随优秀作品域迁至 `excellent_service._WORK_COMMENT_MAX_CHARS`。
 
 
-def _check_student_access(assignment: Assignment, user: User):
-    if user.role == "student" and assignment.class_id != user.class_id:
-        raise HTTPException(status_code=403, detail="无权访问该任务")
+def _check_student_access(
+    db: Session, assignment: Assignment, user: User
+) -> Student | None:
+    """学生侧准入：教师直通；学生走「档案定位 + 判班」唯一入口。
+
+    🔴 必须查**档案**而不是只看 ``user.class_id``：
+    - 退学生（``is_dropped_out``）必须拒 —— 原实现只比 ``class_id``，退学生仍能提交
+      作业、读作业详情（RBT-136，已由运行时探针证实：提交 200）。
+    - 转班瞬间 ``User.class_id`` 与档案可能不同步，判班口径真源是
+      ``ensure_student_in_class``。
+
+    Returns:
+        学生档案（``role != "student"`` 时为 ``None``，教师侧改由
+        ``check_teacher_assignment_access`` 判权）。
+
+    Raises:
+        HTTPException: 404 学生档案不存在；403 已退学 / 跨班。
+    """
+    if user.role != "student":
+        return None
+    stu = get_student_or_404(db, user, detail_403="该学生已退学，无法访问该任务")
+    ensure_student_in_class(assignment, stu)
+    return stu
 
 
 # check_teacher_assignment_access 现收敛为 `app.services.assignment_access` 的同名转发（该中立
@@ -592,7 +613,7 @@ def list_assignments(
 
 def get_assignment(db: Session, assignment_id: int, user: User) -> dict:
     a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    _check_student_access(a, user)
+    _check_student_access(db, a, user)
     check_teacher_assignment_access(db, user, a)
     d = to_dict(a)
     cls = db.get(Classroom, a.class_id)
@@ -619,7 +640,6 @@ def create_assignment(
     db: Session,
     payload: dict,
     user: User,
-    preserve_group_names: list[str] | None = None,
     allow_shared_attachments: bool = False,
 ) -> dict:
     title = (payload.get("title") or "").strip()
@@ -658,7 +678,7 @@ def create_assignment(
     # 作业自动分组（docs/ARCH-2026-11-29-GROUPS.md §4）：仓库无草稿态，create 即发布，故在成功
     # commit 之后自动触发。auto_group 自含 commit；🔴 失败必须不影响作业创建 —— 吞异常只记 warning。
     try:
-        group_service.auto_group(db, a, user, preserve_names=preserve_group_names)
+        group_service.auto_group(db, a, user)
     except Exception:
         logger.warning("作业 #%s 自动分组失败（不影响创建）", a.id, exc_info=True)
     d = to_dict(a)
@@ -721,8 +741,9 @@ def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) 
       的攻击面；两个任务引用同一路径后，删除侧由 ``_remove_unreferenced_upload_files``
       引用计数兜底（删掉一个，另一个仍引用 ⇒ 文件保留）；
     - 提交不复制：新任务从零收提交（2026-11-30 口径延续）；
-    - 分组按新班重跑 ``auto_group``，**源任务组名按 seq 对位沿用**（组数变化多退少补，
-      2026-11-30：组名不丢失）。
+    - 分组按新班重跑 ``auto_group``，组名一律用默认名「第 N 组」，**不沿用源任务组名**
+      （2026-12-11 口径更正：定制组名是原班学生的自治内容，人员与分组已重排，复制不应
+      带走）。
     """
     a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     ensure_creator_or_admin(user, a.created_by, detail="只能复制自己创建的任务")
@@ -761,15 +782,6 @@ def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) 
             status_code=409, detail="目标班级已存在相同标题和内容的任务，无需重复复制"
         )
 
-    # 源任务组名按 seq 收集（复制体沿用；源任务分组未启用时为空列表，新任务走默认名）
-    source_group_names = [
-        name
-        for (name,) in db.query(AssignmentGroup.name)
-        .filter(AssignmentGroup.assignment_id == assignment_id)
-        .order_by(AssignmentGroup.seq)
-        .all()
-    ]
-
     # 🔴 截止时间不再无条件继承（2026-12-04）：payload 显式带 ``deadline`` 键时以调用方为准
     # （前端复制弹窗可改可清空 —— 源任务已过期时默认置空，避免新班一发布即过期）；未带该键时
     # 维持旧行为（继承源任务），兼容既有调用方与测试。
@@ -802,7 +814,6 @@ def copy_assignment(db: Session, assignment_id: int, payload: dict, user: User) 
         db,
         new_payload,
         user,
-        preserve_group_names=source_group_names,
         allow_shared_attachments=True,
     )
     audit(
@@ -886,7 +897,7 @@ def list_submissions(
     page_size: int | None = None,
 ) -> dict:
     a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    _check_student_access(a, user)
+    _check_student_access(db, a, user)
     check_teacher_assignment_access(db, user, a)
     # 🔴 select() 而非 db.query()：见 list_assignments 的同款说明（RBT-68）
     stmt = select(Submission).where(Submission.assignment_id == assignment_id)
@@ -1133,7 +1144,7 @@ def get_submission(db: Session, submission_id: int, user: User) -> dict:
     """获取提交详情（含完整内容 + 教师点评列表）。"""
     s = get_or_404(db, Submission, submission_id, detail="提交不存在")
     a = db.get(Assignment, s.assignment_id)
-    _check_student_access(a, user)
+    _check_student_access(db, a, user)
     check_teacher_assignment_access(db, user, a)
     if user.role == "student":
         stu_me = get_student_by_account(db, user)
@@ -1290,7 +1301,7 @@ def _apply_resubmission_ripples(
 
 def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
     a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    _check_student_access(a, user)
+    _check_student_access(db, a, user)
     # 学生档案定位（submissions.student_id 指向 students.id）
     stu = get_student_by_account(db, user)
     if not stu:

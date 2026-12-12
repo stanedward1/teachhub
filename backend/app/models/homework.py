@@ -192,11 +192,20 @@ class AssignmentGroup(Base):
     🔴 唯一约束 ``uq_assignment_group_seq`` ``(assignment_id, seq)``：防重复分组的
     **并发兜底**——应用层预检靠 ``assignments.group_seed``（NULL=未分组），两个并发
     请求同时通过预检时由该约束拦下第二个（撞键转 409 / 静默跳过）。
+
+    🔴 唯一约束 ``uq_assignment_group_name`` ``(assignment_id, name)``：组名同作业内
+    唯一（RBT-135）。应用层 ``_duplicate_name_exists`` 预检存在 TOCTOU 窗口，此约束
+    是并发改名的终局兜底（撞键由 service 转 409）。
     """
 
     __tablename__ = "assignment_groups"
     __table_args__ = (
         UniqueConstraint("assignment_id", "seq", name="uq_assignment_group_seq"),
+        # RBT-135：组名在同作业内唯一。应用层预检（``_duplicate_name_exists``）是
+        # TOCTOU —— 两个并发改名可同时通过预检产出重名组；此前 ``group_service`` 的
+        # ``except IntegrityError`` 声称「撞唯一约束 ⇒ 409」，但该约束**并不存在**，
+        # 是假兜底。这条约束才是并发重名的终局防线。
+        UniqueConstraint("assignment_id", "name", name="uq_assignment_group_name"),
     )
 
     id = Column(Integer, primary_key=True)

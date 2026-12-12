@@ -17,7 +17,18 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import get_current_user, require_student, require_teacher
-from app.schemas import GradeIn, QuizCreateIn, QuizSubmitIn, QuizUpdateIn
+from app.schemas import (
+    GradeIn,
+    QuizAttemptDetailOut,
+    QuizAttemptListOut,
+    QuizCreateIn,
+    QuizDetailOut,
+    QuizListOut,
+    QuizResultOut,
+    QuizStatsOut,
+    QuizSubmitIn,
+    QuizUpdateIn,
+)
 from app.services import quiz_service
 
 router = APIRouter(prefix="/api/quizzes", tags=["在线测验"])
@@ -34,7 +45,7 @@ def _payload_dict(payload) -> dict:
 
 
 # ---------------- 教师侧 ----------------
-@router.get("")
+@router.get("", response_model=QuizListOut)
 def list_quizzes(
     class_id: int | None = None,
     status: str | None = None,
@@ -72,7 +83,7 @@ def quiz_ai_status(user=Depends(require_teacher), db: Session = Depends(get_db))
     return quiz_service.ai_status(db, user)
 
 
-@router.get("/{quiz_id}")
+@router.get("/{quiz_id}", response_model=QuizDetailOut)
 def get_quiz(quiz_id: int, user=Depends(get_current_user), db: Session = Depends(get_db)):
     return quiz_service.get_quiz(db, quiz_id, user)
 
@@ -99,7 +110,7 @@ def close_quiz(quiz_id: int, user=Depends(require_teacher), db: Session = Depend
     return quiz_service.close_quiz(db, quiz_id, user)
 
 
-@router.get("/{quiz_id}/attempts")
+@router.get("/{quiz_id}/attempts", response_model=QuizAttemptListOut)
 def list_attempts(
     quiz_id: int,
     page: int | None = Query(None, ge=1),
@@ -110,7 +121,7 @@ def list_attempts(
     return quiz_service.list_attempts(db, quiz_id, user, page=page, page_size=page_size)
 
 
-@router.get("/{quiz_id}/attempts/{attempt_id}")
+@router.get("/{quiz_id}/attempts/{attempt_id}", response_model=QuizAttemptDetailOut)
 def attempt_detail(
     quiz_id: int,
     attempt_id: int,
@@ -132,7 +143,7 @@ def grade_attempt(
     return quiz_service.grade_attempt(db, quiz_id, attempt_id, _payload_dict(payload), user)
 
 
-@router.get("/{quiz_id}/stats")
+@router.get("/{quiz_id}/stats", response_model=QuizStatsOut)
 def quiz_stats(quiz_id: int, user=Depends(require_teacher), db: Session = Depends(get_db)):
     return quiz_service.quiz_stats(db, quiz_id, user)
 
@@ -183,6 +194,6 @@ def submit_quiz(
     return quiz_service.submit_quiz(db, quiz_id, _payload_dict(payload), user)
 
 
-@router.get("/{quiz_id}/result")
+@router.get("/{quiz_id}/result", response_model=QuizResultOut)
 def my_result(quiz_id: int, user=Depends(require_student), db: Session = Depends(get_db)):
     return quiz_service.my_result(db, quiz_id, user)

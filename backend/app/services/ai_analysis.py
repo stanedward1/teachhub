@@ -38,9 +38,12 @@ README、API.md（两处）、前端 api 注释与按钮提示共六处同时存
    AI 分仅 success 兜底）、五段阈值（`app.constants.SCORE_BANDS`）、可见性与 404/403
    全由它决定。本模块**只读它的结果**，不重写聚合、不另设阈值 —— 否则同一个班在弹窗里
    和 AI 分析里会给出两套人数。
-2. 🔴 **外呼唯一入口是 `ai_grading._call_model`**：项目铁律是「新增外呼入口 = 违规」。
-   本模块**不得** import httpx、不得直接调 `ai_client.chat_completion`；`thinking` 由
-   `_call_model` 统一关闭，这里也不再传。
+2. 🔴 **外呼出口共 3 处受控**（`ai_grading._call_model` / `ai_companion.ask` /
+   `ai_client.test_connection`），**新增第 4 处即违规**。本模块**不得** import httpx、
+   不得直接调 `ai_client.chat_completion`；`thinking` 由 `_call_model` 统一关闭，这里也不再传。
+   ⚠️ 别再写成「唯一入口是 `_call_model`」——正是这句假声明掩盖了 RBT-138
+   （学伴直连外呼漏了「外呼前归还连接」，事务横跨 25s 外呼、30 并发打满连接池）。
+   「唯一入口」类声明必须用 `grep -n 'chat_completion(' --include=*.py` 数净调用点来验证。
 3. **成本护栏照抄 `request_grading`**：总开关/学校闸/凭证 → **学校池先扣、平台池后扣**
    （双闸门，各预留 1 次）。这次分析算作**一次 AI 批改类调用**，与批改共用同一个成本池 ——
    额度是学校与平台的预算，分析不能白嫖。
@@ -594,7 +597,8 @@ def analyze_assignment(db: Session, assignment_id: int, user: User) -> dict:
     3. 凭证 → 总开关/学校闸/额度前置（`can_grade`）；
     4. **在途去重**（`_acquire_inflight`，同样在预留之前：被拒的请求不扣额度）；
     5. 学校池预留 → 平台池预留（各 1 次，双闸门，任一不足即 400）；
-    6. 组装带预算的数据摘要 → `ai_grading._call_model`（唯一外呼入口）。
+    6. 组装带预算的数据摘要 → `ai_grading._call_model`（**3 处受控外呼出口之一**，另两处见
+       模块 docstring 第 2 条；新增第 4 处即违规）。
 
     Args:
         db: 数据库会话。

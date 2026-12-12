@@ -18,15 +18,21 @@ from app.schemas import (
     AiCompanionAskIn,
     AssignmentCopyIn,
     AssignmentCreateIn,
+    AssignmentDetailOut,
     AssignmentListOut,
     AssignmentUpdateIn,
     ExcellentCommentIn,
     ExcellentMarkIn,
+    ExcellentWorkDetailOut,
+    ExcellentWorkListOut,
     GroupRenameIn,
+    MySubmissionListOut,
     PeerReviewAssignIn,
     PeerReviewSubmitIn,
     SubmissionCommentIn,
+    SubmissionDetailOut,
     SubmissionIn,
+    SubmissionListOut,
 )
 from app.services import ai_analysis as ai_analysis_service
 from app.services import ai_companion, ai_companion_teacher, group_service, homework_service
@@ -48,7 +54,7 @@ def list_assignments(
     return homework_service.list_assignments(db, class_id, user, page, page_size)
 
 
-@router.get("/assignments/{assignment_id}")
+@router.get("/assignments/{assignment_id}", response_model=AssignmentDetailOut)
 def get_assignment(
     assignment_id: int,
     user=Depends(get_current_user),
@@ -101,7 +107,9 @@ def delete_assignment(
 
 
 # ---------------- 作业提交 ----------------
-@router.get("/assignments/{assignment_id}/submissions")
+@router.get(
+    "/assignments/{assignment_id}/submissions", response_model=SubmissionListOut
+)
 def list_submissions(
     assignment_id: int,
     page: int | None = Query(None, ge=1),
@@ -175,7 +183,7 @@ def ai_grade_progress(
     return homework_service.ai_grade_progress(db, assignment_id, user)
 
 
-@router.get("/submissions/{submission_id}")
+@router.get("/submissions/{submission_id}", response_model=SubmissionDetailOut)
 def get_submission(
     submission_id: int,
     user=Depends(get_current_user),
@@ -229,7 +237,7 @@ def submit(
     return homework_service.submit(db, assignment_id, payload.model_dump(), user)
 
 
-@router.get("/my-submissions")
+@router.get("/my-submissions", response_model=MySubmissionListOut)
 def my_submissions(user=Depends(require_student), db: Session = Depends(get_db)):
     return homework_service.my_submissions(db, user)
 
@@ -252,7 +260,7 @@ def unmark_excellent(
     return homework_service.unmark_excellent(db, submission_id, user)
 
 
-@router.get("/excellent")
+@router.get("/excellent", response_model=ExcellentWorkListOut)
 def list_excellent(
     page: int = 1,
     page_size: int = 12,
@@ -262,7 +270,7 @@ def list_excellent(
     return homework_service.list_excellent(db, page, page_size, user)
 
 
-@router.get("/excellent/{excellent_id}")
+@router.get("/excellent/{excellent_id}", response_model=ExcellentWorkDetailOut)
 def get_excellent(
     excellent_id: int,
     user=Depends(get_current_user),

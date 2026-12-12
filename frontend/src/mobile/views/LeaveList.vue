@@ -28,7 +28,19 @@
           </template>
         </van-cell>
       </van-cell-group>
-      <van-empty v-if="!loading && items.length === 0" description="暂无请假记录" />
+      <!--
+        失败态与空态必须互斥（VUE-16）：接口挂掉时不能落成「暂无请假记录」，否则老师会以为真的没人请假。
+        已有数据时不清屏，只在顶部给横幅 + 重试（本页失败不再弹 toast，错误在页面内呈现）。
+      -->
+      <div v-if="loadError && items.length" class="m-error-bar">
+        <van-icon name="warning-o" size="16" />
+        <span class="m-error-text">请假记录加载失败</span>
+        <van-button size="mini" type="primary" plain @click="load">重试</van-button>
+      </div>
+      <van-empty v-if="loadError && items.length === 0" description="请假记录加载失败">
+        <van-button round type="primary" size="small" @click="load">重新加载</van-button>
+      </van-empty>
+      <van-empty v-else-if="!loading && items.length === 0" description="暂无请假记录" />
     </van-pull-refresh>
 
     <!-- 浮动新增按钮 -->
@@ -96,6 +108,9 @@ const statusTab = ref('登记')
 const items = ref([])
 const loading = ref(false)
 const refreshing = ref(false)
+/** 请假记录是否加载失败：与「真的没有请假记录」必须分开 —— 失败后若不留标志，页面只能落到
+ * 「暂无请假记录」空态，等于把网络故障说成了业务事实，且没有重试入口。 */
+const loadError = ref(false)
 
 // 新增请假
 const showCreate = ref(false)
@@ -123,11 +138,16 @@ let loadSeq = 0
 async function load() {
   const seq = ++loadSeq
   loading.value = true
+  loadError.value = false
   try {
     const res = await leaveApi.list({ status: statusTab.value, page_size: 100 })
     if (seq !== loadSeq) return
     items.value = res.items || []
   } catch (e) {
+    if (seq !== loadSeq) return
+    // 刻意**不弹 toast**：错误在页面内呈现（失败态 + 重试按钮）。也不清 items —— 有数据时保留上次结果，
+    // 由模板顶部的横幅告知「这次刷新失败」，避免一次网络抖动把已看到的记录整屏抹掉。
+    loadError.value = true
   } finally {
     if (seq === loadSeq) {
       loading.value = false
@@ -212,6 +232,20 @@ onMounted(load)
 <style scoped>
 .m-leaves {
   padding-bottom: 70px;
+}
+.m-error-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 16px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fff7e6;
+  color: #d46b08;
+  font-size: 13px;
+}
+.m-error-text {
+  flex: 1;
 }
 .m-fab {
   position: fixed;

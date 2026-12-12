@@ -48,6 +48,7 @@ from app.school_settings import (
     is_school_ai_companion_enabled,
 )
 from app.services import homework_service
+from app.services.assignment_access import get_student_or_404
 from app.services.ai_attachments import (
     IMAGE_EXTS,
     UNSUPPORTED_IMAGE_EXTS,
@@ -55,6 +56,7 @@ from app.services.ai_attachments import (
 )
 from app.services.ai_client import AiClientError, chat_completion
 from app.services.ai_grading import active_credential
+from app.services.ai_quota import reserve_daily_row
 from app.utils import db_today as _db_today, get_or_404, stringify_dates
 
 logger = logging.getLogger("teachhub.ai")
@@ -144,43 +146,22 @@ def reserve_companion_quota(db: Session, n: int) -> int:
 
     🔴 **S21 只增不减**：预留即代表**将要发生**一次外呼，额度在外呼前被占用；任务随后
     失败/超时也不回退 —— 这是成本护栏应有的方向（宁可少答，不可超支）。
+
+    实现见 ``app.services.ai_quota.reserve_daily_row``（五张日表共用的同一份骨架）。
     """
     if n <= 0:
         return 0
     limit = get_ai_companion_daily_limit(db)
     if limit <= 0:
         return 0
-    day = _db_today(db)
-
-    row = (
-        db.query(AiUsageDailyCompanion)
-        .filter(AiUsageDailyCompanion.day == day)
-        .with_for_update()
-        .first()
+    # 平台池表**不含** `school_id`，定位键只有 `day`（当天唯一行）。
+    return reserve_daily_row(
+        db,
+        AiUsageDailyCompanion,
+        key_filters={"day": _db_today(db)},
+        limit=limit,
+        n=n,
     )
-    if row is None:
-        # 首次创建当天行：并发下可能撞 `day` 唯一索引，用 SAVEPOINT 包住以便安全重读
-        try:
-            with db.begin_nested():
-                db.add(AiUsageDailyCompanion(day=day, call_count=0))
-            db.commit()
-        except IntegrityError:
-            db.rollback()
-        row = (
-            db.query(AiUsageDailyCompanion)
-            .filter(AiUsageDailyCompanion.day == day)
-            .with_for_update()
-            .first()
-        )
-        if row is None:
-            return 0
-
-    used = int(row.call_count or 0)
-    take = max(0, min(n, limit - used))
-    if take:
-        row.call_count = used + take
-        db.commit()
-    return take
 
 
 # ---------------- 每生独立配额原语（docs/DESIGN-AI学伴配额.md D2/D4） ----------------
@@ -235,56 +216,23 @@ def reserve_per_student_quota(
     🔴 **多租户**：建行时 **显式传 ``school_id``（调用方取 ``student.school_id``）**，
     **不依赖** ``tenant.py::before_flush`` 回填 —— 超管上下文（``school_id=None``）
     不回填，落 NULL 就对所有租户不可见（本项目铁律：写租户表显式取父资源 school_id）。
+
+    实现见 ``app.services.ai_quota.reserve_daily_row``（五张日表共用的同一份骨架）。
     """
     if n <= 0:
         return 0
     limit = get_ai_companion_per_student_daily_limit(db)
     if limit <= 0:
         return 0
-    day = _db_today(db)
-
-    row = (
-        db.query(AiCompanionUsageDailyStudent)
-        .filter(
-            AiCompanionUsageDailyStudent.day == day,
-            AiCompanionUsageDailyStudent.student_id == student_id,
-        )
-        .with_for_update()
-        .first()
+    return reserve_daily_row(
+        db,
+        AiCompanionUsageDailyStudent,
+        key_filters={"day": _db_today(db), "student_id": student_id},
+        limit=limit,
+        n=n,
+        # 铁律 #6：`school_id` 只在**建行**时需要，显式赋父资源值
+        create_extra={"school_id": school_id},
     )
-    if row is None:
-        # 首次创建该生当天行：并发下可能撞 `(day, student_id)` 唯一键，用 SAVEPOINT 兜底
-        try:
-            with db.begin_nested():
-                db.add(
-                    AiCompanionUsageDailyStudent(
-                        day=day,
-                        student_id=student_id,
-                        school_id=school_id,
-                        call_count=0,
-                    )
-                )
-            db.commit()
-        except IntegrityError:
-            db.rollback()
-        row = (
-            db.query(AiCompanionUsageDailyStudent)
-            .filter(
-                AiCompanionUsageDailyStudent.day == day,
-                AiCompanionUsageDailyStudent.student_id == student_id,
-            )
-            .with_for_update()
-            .first()
-        )
-        if row is None:
-            return 0
-
-    used = int(row.call_count or 0)
-    take = max(0, min(n, limit - used))
-    if take:
-        row.call_count = used + take
-        db.commit()
-    return take
 
 
 # ---------------- 校级池原语（docs/DESIGN-AI校级能力.md §3 D2/D4.1） ----------------
@@ -339,6 +287,8 @@ def reserve_school_companion_quota(db: Session, school_id: int | None, n: int) -
 
     🔴 **多租户**：建行时**显式赋 ``school_id``**（铁律 #6，勿依赖
     ``tenant.py::before_flush`` 回填 —— 超管/后台线程上下文不回填）。
+
+    实现见 ``app.services.ai_quota.reserve_daily_row``（五张日表共用的同一份骨架）。
     """
     if n <= 0:
         return 0
@@ -351,50 +301,13 @@ def reserve_school_companion_quota(db: Session, school_id: int | None, n: int) -
     if limit <= 0:
         # 显式 "0" = 上限 0：今日停发（合法配置，与开关独立）
         return 0
-    day = _db_today(db)
-
-    row = (
-        db.query(AiUsageDailyCompanionSchool)
-        .filter(
-            AiUsageDailyCompanionSchool.day == day,
-            AiUsageDailyCompanionSchool.school_id == school_id,
-        )
-        .with_for_update()
-        .first()
+    return reserve_daily_row(
+        db,
+        AiUsageDailyCompanionSchool,
+        key_filters={"day": _db_today(db), "school_id": school_id},
+        limit=limit,
+        n=n,
     )
-    if row is None:
-        # 首次创建该校当天行：并发下可能撞 `(day, school_id)` 唯一键，用 SAVEPOINT 兜底
-        try:
-            with db.begin_nested():
-                # 显式赋 school_id（铁律 #6，勿依赖 before_flush 回填）
-                db.add(
-                    AiUsageDailyCompanionSchool(
-                        day=day,
-                        school_id=school_id,
-                        call_count=0,
-                    )
-                )
-            db.commit()
-        except IntegrityError:
-            db.rollback()
-        row = (
-            db.query(AiUsageDailyCompanionSchool)
-            .filter(
-                AiUsageDailyCompanionSchool.day == day,
-                AiUsageDailyCompanionSchool.school_id == school_id,
-            )
-            .with_for_update()
-            .first()
-        )
-        if row is None:
-            return 0
-
-    used = int(row.call_count or 0)
-    take = max(0, min(n, limit - used))
-    if take:
-        row.call_count = used + take
-        db.commit()
-    return take
 
 
 def _clip(text: str | None, limit: int, mark: str = "") -> str:
@@ -762,11 +675,14 @@ def _find_conversation(
 
 # ---------------- 主流程 ----------------
 def _resolve_student(db: Session, user: User):
-    """把学生登录账号（User）定位到学生档案（Student）；不存在则 403。"""
-    stu = homework_service.get_student_by_account(db, user)
-    if stu is None:
-        raise HTTPException(status_code=403, detail=_MSG_NO_STUDENT_PROFILE)
-    return stu
+    """学生登录账号 → 学生档案（唯一收口：无档案 404、退学 403）。
+
+    🔴 这里的「无档案」是 **404** 而非 403（RDB-99）：档案不存在属「资源不存在」，
+    与测验侧 ``quiz.common._student_self``（``未找到对应的学生档案`` 404）同口径；
+    退学生仍 403（管理性不可用）。实现直接复用中立模块
+    ``app.services.assignment_access.get_student_or_404``，勿在本模块另手抄一份。
+    """
+    return get_student_or_404(db, user, detail_403="该学生已退学，无法使用 AI 学伴")
 
 
 def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
@@ -786,7 +702,7 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
 
     # 步骤 2：作业存在 + 越权（跨班 403，零外呼）
     assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    homework_service._check_student_access(assignment, user)
+    homework_service._check_student_access(db, assignment, user)
 
     # 提问长度：超长**不截断**，直接 400（截断会反转语义，如把否定句截掉）。
     # 放在学生档案解析之前：这是纯输入校验，与身份无关，先给正确的 400 更合理。
@@ -873,11 +789,27 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
 
     # 步骤 7：组装 + 调用
     messages = _build_companion_messages(ctx, history, text_question)
+    # 🔴 RBT-138：外呼前必须归还连接。`_get_or_create_conversation` 的 flush() 开了新事务，
+    # `_load_history` 的查询续用该连接；不归还则事务横跨 25s 外呼（`AI_COMPANION_TIMEOUT`），
+    # 池上限 `pool_size=10 + max_overflow=20` ⇒ 30 并发提问即打满整池、全站 25s 无连接可用
+    # （`SLOW SQL` 只统计语句执行时间，看不见这种 idle-in-transaction 占用）。
+    # 这里用 **commit 而非 rollback**：`_get_or_create_conversation` 的 INSERT 此时还在事务里
+    # 未提交，rollback 会把它回滚掉（实测 `turn_count` 永远停在 0、轮数不再自增）；
+    # commit 顺带归还连接，与 `ai_grading.py:1283`「先落 pending 再外呼」同口径。
+    # ⚠️ commit/rollback 都会 expire 所有 ORM 实例，之后访问属性会补查、重新占住连接 ——
+    # 所以下面这些值必须在结束事务 **之前**取成普通类型（同 `ai_analysis.py:539` 的口径）。
+    conv_id = conversation.id
+    turns_base = int(conversation.turn_count or 0)
+    stu_id = student.id
+    cred_base_url = cred.base_url
+    cred_api_key = _decrypt(cred)
+    cred_model = cred.model
+    db.commit()
     try:
         response = chat_completion(
-            base_url=cred.base_url,
-            api_key=_decrypt(cred),
-            model=cred.model,
+            base_url=cred_base_url,
+            api_key=cred_api_key,
+            model=cred_model,
             messages=messages,
             max_tokens=MAX_COMPANION_TOKENS,
             # 学伴同步场景：超时必须短于前端 30s，否则前端先断线（后端已扣额、已落库）
@@ -887,7 +819,7 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
         )
     except AiClientError as exc:
         # 降级：额度**已扣、不退还**（方案 A）；不落 assistant 消息，仅向上抛 502
-        logger.warning("AI 学伴调用失败 student=%s：%s", getattr(student, "id", None), exc)
+        logger.warning("AI 学伴调用失败 student=%s：%s", stu_id, exc)
         truncated = getattr(exc, "truncated", False)
         msg = (
             "学伴回答被截断，请换个更具体的问法再试"
@@ -904,9 +836,10 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
     usage = response.get("usage") or {}
 
     # 消息必须成对落库：user + assistant（一次 ask = turn_count += 1）
+    # 🔴 用外呼前预提取的 `conv_id`（`conversation` 已被 `db.commit()` 过期，读属性会补查）。
     db.add(
         AiCompanionMessage(
-            conversation_id=conversation.id,
+            conversation_id=conv_id,
             role="user",
             content=text_question,
             refused=False,
@@ -914,7 +847,7 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
     )
     db.add(
         AiCompanionMessage(
-            conversation_id=conversation.id,
+            conversation_id=conv_id,
             role="assistant",
             content=answer,
             refused=refused,
@@ -926,9 +859,9 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
     # 🔴 先取值、后提交：`turn_count` / `id` 必须在 `db.commit()` **之前**读出 —— commit 后
     # `expire_on_commit=True`，读这两者会触发 refresh 查询，一旦异常就冒泡 500，而消息已落库、
     # 额度已扣 ⇒ 学生重试再扣一次。取值前移到提交前，彻底去掉这条失败路径（与 `_finalize_turn`
-    # 的「收尾吞异常」口径一致）。
-    turns = int(conversation.turn_count or 0) + 1
-    conversation_id = conversation.id
+    # 的「收尾吞异常」口径一致）。这两个值现在统一来自外呼前的预提取（`turns_base` / `conv_id`）。
+    turns = turns_base + 1
+    conversation_id = conv_id
     db.commit()
 
     # 🔴 收尾动作必须自行吞异常：成功已落库之后的更新（turn_count / 审计 / 统计）若抛异常，
@@ -986,7 +919,7 @@ def quota(db: Session, assignment_id: int, user: User) -> dict:
         HTTPException: 404 作业不存在；403 越权（非本班作业）/ 非学生档案。
     """
     assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    homework_service._check_student_access(assignment, user)
+    homework_service._check_student_access(db, assignment, user)
 
     # 🔴 必须能唯一定位学生（每生配额的稳定身份锚点）；否则 403 而非落到 student_id=0。
     student = None
@@ -1039,7 +972,7 @@ def history(db: Session, assignment_id: int, user: User) -> dict:
     # 开关 = 「平台 AND 学校」合并值（docs/DESIGN-AI校级能力.md §3 D6）；
     # 判断移到 assignment 取回之后以拿到 school_id。关 ⇒ 空历史（不 403），既有行为保持。
     assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    homework_service._check_student_access(assignment, user)
+    homework_service._check_student_access(db, assignment, user)
 
     if not (
         is_ai_companion_enabled(db)
@@ -1105,7 +1038,7 @@ def clear(db: Session, assignment_id: int, user: User) -> dict:
         HTTPException: 404 作业不存在；403 越权。
     """
     assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    homework_service._check_student_access(assignment, user)
+    homework_service._check_student_access(db, assignment, user)
 
     student = None
     if user.role == "student":

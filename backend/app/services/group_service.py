@@ -207,20 +207,7 @@ def _visible_students(db: Session, student_ids: list[int]) -> list[Student]:
 
 
 # ---------------- 分组生成（F1，发布时自动触发） ----------------
-def _dedupe_preserved_names(names) -> list[str]:
-    """转班沿用旧组名前的去重保序（历史数据可能重名：重名组只沿用首个，余者回落默认名）。"""
-    seen: set[str] = set()
-    result: list[str] = []
-    for nm in names or []:
-        if nm and nm not in seen:
-            seen.add(nm)
-            result.append(nm)
-    return result
-
-
-def auto_group(
-    db: Session, assignment: Assignment, user, preserve_names: list[str] | None = None
-) -> dict | None:
+def auto_group(db: Session, assignment: Assignment, user) -> dict | None:
     """作业发布后自动分组：固定种子洗牌均分，落组表 + 组员表 + 种子列（设计 §4）。
 
     触发点：``homework_service.create_assignment`` 成功 commit 之后调用（仓库无草稿态，
@@ -234,9 +221,9 @@ def auto_group(
     - 种子 = ``make_group_seed(assignment.id)``，``Random(seed).shuffle`` 保证同作业
       可重现（验收 5）；
     - ``school_id`` 显式取 ``assignment.school_id``（租户铁律，超管上下文不落 NULL）；
-    - ``preserve_names``（2026-11-30 转班沿用旧组名）：按旧组 seq 顺序映射到新组 seq
-      —— 新班人数变化导致组数不同时，多余旧名丢弃、不足的新组回落默认名；重名旧组
-      只沿用首个（``_dedupe_preserved_names``）；教师改名后成员名单已重排，仅名字跟随；
+    - 组名**一律** ``GROUP_DEFAULT_NAME_TEMPLATE.format(seq=i)``（「第 N 组」）。
+      2026-12-11 口径更正：不再沿用源任务组名 —— 定制组名是原班学生的自治内容
+      （学生只有一次改名机会），人员与分组已重排，任务复制不该把它带走；
     - audit("auto_group")（PRD 验收 5 / 设计 §7 共享知识 8）。
 
     Returns:
@@ -288,7 +275,6 @@ def auto_group(
     ).delete(synchronize_session=False)
 
     groups: list[AssignmentGroup] = []
-    preserved = _dedupe_preserved_names(preserve_names)
     try:
         for i, bucket in enumerate(buckets, start=1):
             group = AssignmentGroup(
@@ -296,12 +282,8 @@ def auto_group(
                 # 🔴 租户铁律：school_id 显式取父资源作业归属，禁止落 NULL
                 school_id=assignment.school_id,
                 seq=i,
-                # 转班沿用旧组名：按 seq 对位映射；无旧名/旧名用尽回落默认名
-                name=(
-                    preserved[i - 1]
-                    if preserved and i <= len(preserved)
-                    else GROUP_DEFAULT_NAME_TEMPLATE.format(seq=i)
-                ),
+                # 组名一律默认名「第 N 组」（2026-12-11 口径：不沿用源任务定制组名）
+                name=GROUP_DEFAULT_NAME_TEMPLATE.format(seq=i),
             )
             db.add(group)
             groups.append(group)
@@ -499,6 +481,72 @@ def _duplicate_name_exists(
     )
 
 
+def _validate_group_name(payload: dict) -> str:
+    """组名规范化 + 参数校验（学生改名与教师改名共用，**纯函数不碰 db**）。
+
+    两处改名的前处理曾逐字同构（提取 → 空 400 → 超长 400），口径与文案被前端/测试
+    依赖，必须**只有一份**实现（候选 3）。
+
+    🔴 与查重（``_ensure_group_name_unique``）**刻意分开**：学生侧「改名机会已用完」
+    这条 409 夹在参数校验与查重之间，合并成一个函数会打乱既有判定顺序（详见
+    ``rename_group`` docstring 的状态码口径）。
+
+    Args:
+        payload: 请求体（取 ``name``，缺失/非字符串/纯空白都按空处理）。
+
+    Returns:
+        去除首尾空白后的组名（此时只保证「非空且不超长」）。
+
+    Raises:
+        HTTPException: 400 组名为空；400 超 ``GROUP_NAME_MAX_CHARS`` 字。
+    """
+    name = (payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="组名不能为空")
+    if len(name) > GROUP_NAME_MAX_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"组名过长（最多 {GROUP_NAME_MAX_CHARS} 字）",
+        )
+    return name
+
+
+def _ensure_group_name_unique(
+    db: Session,
+    assignment_id: int,
+    name: str,
+    *,
+    exclude_group_id: int | None,
+) -> None:
+    """同作业内组名唯一性预检（学生改名与教师改名共用）。
+
+    注意：本函数只做**预检**；并发重名的最终兜底是 DB 唯一键
+    ``uq_assignment_group_name``（RBT-135），调用方的 ``except IntegrityError``
+    才是终局 —— 预检与写入之间存在 TOCTOU 窗口，不要指望这里拦住并发。
+
+    Args:
+        db: 数据库会话。
+        assignment_id: 目标作业 id（组名唯一性的作用域是「同作业内」）。
+        name: 已过 ``_validate_group_name`` 的组名。
+        exclude_group_id: 查重时排除的组 id（学生=本人所在组，教师=操作的目标组）；
+            改回自己当前组名视为合法空操作。
+
+    Raises:
+        HTTPException: 409 与同作业其他小组重名。
+    """
+    if _duplicate_name_exists(db, assignment_id, name, exclude_group_id):
+        raise HTTPException(status_code=409, detail="组名与现有小组重名，请换一个")
+
+
+def _completion_rate(submitted: int, total: int) -> float:
+    """完成率百分比（一位小数）；无成员时 0.0。分组列表与 summary 共用，勿再各写一份。
+
+    同一口径此前在本模块出现三次（每组 ``completion_rate``、每组排序键 ``_sort``、
+    summary 汇总），SMP-89：算两次的地方合并为一次，三处共用本函数。
+    """
+    return round(submitted / total * 100, 1) if total else 0.0
+
+
 def rename_group(db: Session, assignment_id: int, payload: dict, user) -> dict:
     """学生修改组名（F3）：一次机会按人计数（D3），最后者生效，audit 留痕。
 
@@ -507,7 +555,15 @@ def rename_group(db: Session, assignment_id: int, payload: dict, user) -> dict:
     - 组名空 / 超 ``GROUP_NAME_MAX_CHARS``(20) 字 ⇒ 400；
     - 已用一次改名机会 ⇒ 409「组名修改机会已用完，每人仅一次」；
     - 组名与同作业其他小组重名 ⇒ 409（2026-11-30 新增，组名不可重名）；
-    - 并发撞唯一约束（不会发生 —— 改名只 UPDATE，防御性兜底）⇒ 409。
+    - 并发重名 / 并发撞唯一约束 ⇒ 409：预检 ``_duplicate_name_exists`` 是 TOCTOU，
+      终局兜底是 DB 唯一键 ``uq_assignment_group_name``（RBT-135，曾缺失 ⇒ 假兜底），
+      由下方 ``except IntegrityError`` 转 409。
+
+    ⚠️ 判定顺序即上述列举顺序（参数校验 400 → 改名机会 409 → 重名 409）：
+    「改名机会已用完」是**终态事实**，必须先答 —— 此时无论学生换成什么名字都会
+    再撞同一条 409，回「组名重名，请换一个」是**误导性可操作提示**（让他去做一件
+    注定失败的事）。因此查重只能在机会校验之后，这也是 ``_validate_group_name``
+    与 ``_ensure_group_name_unique`` 必须拆成两个函数的原因。
 
     Returns:
         ``{ok, group_id, name}``（新组名，全组下一次拉取即生效）。
@@ -527,18 +583,12 @@ def rename_group(db: Session, assignment_id: int, payload: dict, user) -> dict:
     if a.group_seed is None or membership is None:
         raise HTTPException(status_code=400, detail="当前作业未启用分组或你尚未加入小组")
 
-    name = (payload.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="组名不能为空")
-    if len(name) > GROUP_NAME_MAX_CHARS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"组名过长（最多 {GROUP_NAME_MAX_CHARS} 字）",
-        )
+    name = _validate_group_name(payload)
     if membership.rename_used:
         raise HTTPException(status_code=409, detail="组名修改机会已用完，每人仅一次")
-    if _duplicate_name_exists(db, assignment_id, name, membership.group_id):
-        raise HTTPException(status_code=409, detail="组名与现有小组重名，请换一个")
+    _ensure_group_name_unique(
+        db, assignment_id, name, exclude_group_id=membership.group_id
+    )
 
     group = get_or_404(db, AssignmentGroup, membership.group_id, detail="小组不存在")
 
@@ -558,6 +608,8 @@ def rename_group(db: Session, assignment_id: int, payload: dict, user) -> dict:
     try:
         db.commit()
     except IntegrityError:
+        # 并发重名的终局兜底：DB 唯一键 uq_assignment_group_name 拦下（RBT-135）。
+        # 应用层 _duplicate_name_exists 只是预检，存在 TOCTOU 窗口，不要指望它。
         db.rollback()
         raise HTTPException(status_code=409, detail="本次操作与并发请求冲突，请刷新后重试")
     return {"ok": True, "group_id": group.id, "name": name}
@@ -592,16 +644,8 @@ def teacher_rename_group(
     if group is None or group.assignment_id != assignment_id:
         raise HTTPException(status_code=404, detail="小组不存在")
 
-    name = (payload.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="组名不能为空")
-    if len(name) > GROUP_NAME_MAX_CHARS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"组名过长（最多 {GROUP_NAME_MAX_CHARS} 字）",
-        )
-    if _duplicate_name_exists(db, assignment_id, name, group_id):
-        raise HTTPException(status_code=409, detail="组名与现有小组重名，请换一个")
+    name = _validate_group_name(payload)
+    _ensure_group_name_unique(db, assignment_id, name, exclude_group_id=group_id)
 
     group.name = name
     group.renamed_by = None
@@ -617,6 +661,8 @@ def teacher_rename_group(
     try:
         db.commit()
     except IntegrityError:
+        # 并发重名的终局兜底：DB 唯一键 uq_assignment_group_name 拦下（RBT-135）。
+        # 应用层 _duplicate_name_exists 只是预检，存在 TOCTOU 窗口，不要指望它。
         db.rollback()
         raise HTTPException(status_code=409, detail="本次操作与并发请求冲突，请刷新后重试")
     return {"ok": True, "group_id": group.id, "name": name}
@@ -682,6 +728,8 @@ def assignment_groups(db: Session, assignment_id: int, user) -> dict:
         )
         total_members += member_count
         total_submitted += submitted_count
+        # SMP-89：完成率只算一次，同时用于对外值与本组排序键（原实现各算一遍）
+        rate = _completion_rate(submitted_count, member_count)
         groups_out.append(
             {
                 "id": g.id,
@@ -689,12 +737,10 @@ def assignment_groups(db: Session, assignment_id: int, user) -> dict:
                 "name": g.name,
                 "member_count": member_count,
                 "submitted_count": submitted_count,
-                "completion_rate": (
-                    round(submitted_count / member_count * 100, 1) if member_count else 0.0
-                ),
+                "completion_rate": rate,
                 "renamed_by_name": renamed_names.get(g.renamed_by),
                 # F7：完成率低在前（升序），平局按 seq —— 先平铺再统一排序
-                "_sort": (round(submitted_count / member_count * 100, 1) if member_count else 0.0, g.seq),
+                "_sort": (rate, g.seq),
                 "members": _serialize_members_with_map(members, score_map),
             }
         )
@@ -707,9 +753,7 @@ def assignment_groups(db: Session, assignment_id: int, user) -> dict:
         "summary": {
             "member_count": total_members,
             "submitted_count": total_submitted,
-            "completion_rate": (
-                round(total_submitted / total_members * 100, 1) if total_members else 0.0
-            ),
+            "completion_rate": _completion_rate(total_submitted, total_members),
         },
         "groups": groups_out,
     }

@@ -13,17 +13,21 @@ from app.models import ClassPlan, TeacherPlan, User
 from app.schemas import (
     ActivityCreateIn,
     PerformanceIn,
+    PerformanceListOut,
     PerformanceOut,
     PlanCreateIn,
     PlanUpdateIn,
     ReturnRecordIn,
+    ReturnRecordListOut,
     ReturnRecordOut,
     ScheduleCreateIn,
     ScheduleUpdateIn,
     StudentCommentCreateIn,
+    StudentCommentListOut,
     StudentCommentOut,
     StudentCommentUpdateIn,
     TalkIn,
+    TalkListOut,
     TalkOut,
     WorkLogIn,
     WorkLogUpdateIn,
@@ -117,7 +121,7 @@ def delete_activity(activity_id: int, user: User = Depends(get_current_user), db
 
 
 # ---------------- 师生谈心 ----------------
-@router.get("/talks")
+@router.get("/talks", response_model=TalkListOut)
 def list_talks(page: int = 1, page_size: int = DEFAULT_PAGE_SIZE, student_id: int | None = None, class_id: int | None = None, order: str = "", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.list_talks(db, page, page_size, student_id, class_id, user, order)
 
@@ -133,7 +137,7 @@ def delete_talk(talk_id: int, user: User = Depends(get_current_user), db: Sessio
 
 
 # ---------------- 返校记录 ----------------
-@router.get("/return-records")
+@router.get("/return-records", response_model=ReturnRecordListOut)
 def list_return_records(page: int = 1, page_size: int = DEFAULT_PAGE_SIZE, student_id: int | None = None, class_id: int | None = None, order: str = "", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.list_return_records(db, page, page_size, student_id, class_id, user, order)
 
@@ -149,7 +153,7 @@ def delete_return_record(record_id: int, user: User = Depends(get_current_user),
 
 
 # ---------------- 学生表现 ----------------
-@router.get("/performances")
+@router.get("/performances", response_model=PerformanceListOut)
 def list_performances(page: int = 1, page_size: int = DEFAULT_PAGE_SIZE, student_id: int | None = None, class_id: int | None = None, ptype: str = "", order: str = "", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.list_performances(db, page, page_size, student_id, class_id, ptype, user, order)
 
@@ -180,7 +184,7 @@ def suggest_student_comment(student_id: int, user: User = Depends(get_current_us
     return classlog_service.suggest_student_comment(db, student_id, user)
 
 
-@router.get("/student-comments")
+@router.get("/student-comments", response_model=StudentCommentListOut)
 def list_student_comments(page: int = 1, page_size: int = DEFAULT_PAGE_SIZE, student_id: int | None = None, class_id: int | None = None, order: str = "", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.list_student_comments(db, page, page_size, student_id, class_id, user, order)
 

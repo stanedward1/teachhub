@@ -41,9 +41,21 @@
               >
               <el-button link type="primary" @click="openDistribution(row)">分数段</el-button>
               <el-button link type="warning" @click="openUnsubmitted(row)">未交名单</el-button>
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link type="primary" @click="openCopy(row)">复制</el-button>
-              <el-button link type="danger" @click="remove(row)">删除</el-button>
+              <!--
+                写操作按行门控：后端写路径一律 ensure_creator_or_admin（homework_service:
+                「只能编辑/复制/删除自己创建的任务」），而列表按「班主任 ∪ 科任 ∪ 创建者」返回 ——
+                科任能看到同班他人创建的任务，但对它点这三个按钮必然 403。故按钮可见性与后端写判据
+                逐字等价，避免「能点但必然失败」。读类操作（审阅/AI 批改/分数段/未交名单）不加门控。
+              -->
+              <el-button v-if="canManage(row)" link type="primary" @click="openEdit(row)"
+                >编辑</el-button
+              >
+              <el-button v-if="canManage(row)" link type="primary" @click="openCopy(row)"
+                >复制</el-button
+              >
+              <el-button v-if="canManage(row)" link type="danger" @click="remove(row)"
+                >删除</el-button
+              >
             </template>
           </el-table-column>
         </el-table>
@@ -219,6 +231,21 @@ import PaginationBar from '../../components/PaginationBar.vue'
 import ScoreDistributionDialog from '../../components/ScoreDistributionDialog.vue'
 import AssignmentCopyDialog from '../../components/AssignmentCopyDialog.vue'
 import { homeworkApi, studentApi, uploadFile } from '../../api'
+import { useAuthStore } from '../../stores/auth'
+
+const auth = useAuthStore()
+// 与后端 ensure_creator_or_admin 等价的「管理员」半边：平台超管 或 校级管理员（is_any_admin）
+const isAdmin = computed(() => auth.isPlatformAdmin || auth.isSchoolAdmin)
+
+/**
+ * 行级写权限：与后端 `ensure_creator_or_admin(user, a.created_by)` 逐字等价 ——
+ * 创建者 ∪ 平台超管 ∪ 校级管理员。`created_by` 来自列表项（后端 to_dict 遍历
+ * `Assignment.__table__.columns`，created_by 是其中之一），比较用 **id** 而不是姓名
+ * （creator_name 重名会误判）。
+ *
+ * 🔴 只用于决定按钮**是否渲染**；后端写判据不放宽（科任能看不能改是既定设计）。
+ */
+const canManage = (row) => row.created_by === auth.user?.id || isAdmin.value
 
 const items = ref([])
 const classes = ref([])

@@ -63,6 +63,17 @@
       <van-cell v-if="!data.performance_summary.recent.length" title="暂无记录" />
     </van-cell-group>
   </div>
+  <!--
+    失败/加载/空三态（VUE-16）：原实现只有 `v-if="data"` —— 请求失败时 data 恒为 null，整页既不渲染
+    任何内容也没有任何提示或重试入口，等于「点进来一片空白」。加载中给 loading，失败给文案 + 重试。
+  -->
+  <div v-else-if="loading" class="m-loading">
+    <van-loading size="24">加载中…</van-loading>
+  </div>
+  <van-empty v-else-if="loadError" description="学生信息加载失败">
+    <van-button round type="primary" size="small" @click="load">重新加载</van-button>
+  </van-empty>
+  <van-empty v-else description="暂无学生信息" />
 </template>
 
 <script setup>
@@ -78,16 +89,25 @@ import { useEChart } from '../../composables/useEChart'
 
 const route = useRoute()
 const data = ref(null)
+const loading = ref(false)
+/** 概览是否加载失败：失败时 `data` 恒为 null，若不留标志，模板只剩「什么都不渲染」这一种结果。 */
+const loadError = ref(false)
 const radarRef = ref(null)
 const radar = useEChart(radarRef)
 
 async function load() {
+  loading.value = true
+  loadError.value = false
   try {
     data.value = await mobileApi.overview(route.params.id)
     await nextTick()
     renderRadar()
   } catch (e) {
-    // 已由全局拦截器提示（request.js 在 /m* 路由走 showToast），不重复弹窗
+    // 已由全局拦截器提示（request.js 在 /m* 路由走 showToast），不重复弹窗；
+    // 但必须留失败标志 —— 否则 data 为 null 时模板什么都不渲染（整页白屏，老师以为页面坏了）。
+    loadError.value = true
+  } finally {
+    loading.value = false
   }
 }
 
@@ -130,6 +150,10 @@ onMounted(load)
 <style scoped>
 .m-overview {
   padding-bottom: 12px;
+}
+.m-loading {
+  padding: 80px 0;
+  text-align: center;
 }
 .m-basic {
   display: flex;

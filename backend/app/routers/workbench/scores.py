@@ -4,13 +4,13 @@ from sqlalchemy.orm import Session
 
 from app.constants import DEFAULT_PAGE_SIZE
 from app.routers.workbench._common import dep, get_current_user, get_db, new_router
-from app.schemas import ScoreIn, ScoreOut, ScoreUpdateIn
+from app.schemas import ScoreIn, ScoreListOut, ScoreOut, ScoreUpdateIn
 from app.services.workbench import scores_service
 
 router = new_router("成绩")
 
 
-@router.get("/scores")
+@router.get("/scores", response_model=ScoreListOut)
 def list_scores(
     page: int = 1,
     page_size: int = DEFAULT_PAGE_SIZE,

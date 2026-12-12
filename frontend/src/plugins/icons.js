@@ -52,6 +52,10 @@ import {
   View,
   WarningFilled,
 } from '@element-plus/icons-vue'
+// 🔴 静态导入（原为 `await import()`）：menuConfig.js **零 import**，与本模块无循环依赖，
+// 而它已被 `router/index.js` 与 `AdminLayout.vue` 静态导入 ⇒ 必在主 chunk，动态导入
+// 不产生任何分包，只留下一条 rollup warning（REVIEW-2026-12-08 §四「假懒加载」）。
+import { MENU } from '../layout/admin/menuConfig.js'
 
 const ICONS = {
   ArrowDown,
@@ -112,9 +116,11 @@ export function registerElementIcons(app) {
  *
  * 只覆盖 `menuConfig.MENU`（字符串图标名的主要来源）；模板里直接写的标签
  * 无法在运行时枚举，靠改代码时的自觉 + 本文件白名单。
+ *
+ * 同步函数：`MENU` 已改为静态导入（无循环依赖，见文件头说明）。调用方 `main.js`
+ * 在 `import.meta.env.DEV` 下直接调用即可 —— 同步抛出比原先的未处理 Promise 更容易被发现。
  */
-export async function assertMenuIcons() {
-  const { MENU } = await import('../layout/admin/menuConfig.js')
+export function assertMenuIcons() {
   const missing = new Set()
   const walk = (items) => {
     for (const item of items || []) {

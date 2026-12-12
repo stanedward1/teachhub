@@ -58,6 +58,7 @@ from app.services.ai_attachments import (
     extract_attachment,
     extract_inline_images,
 )
+from app.services.ai_quota import reserve_daily_row
 from app.services.ai_client import AiClientError, chat_completion
 from app.services.excellent_service import create_excellent, find_of_submission
 from app.tenant import tenant_scope
@@ -282,45 +283,32 @@ def remaining_quota(db: Session) -> int:
 def reserve_quota(db: Session, n: int) -> int:
     """**原子**预留 `n` 次额度，返回实际预留成功的次数（<= n）。
 
-    为什么必须原子：`request_grading` 的「查剩余额度 → 截断 → 投递」在并发下会各自读到同一份
-    剩余额度并各自满额投递 ⇒ 实际外呼达额度的 2 倍，护栏失效。故对当天计数行加行锁
-    （`SELECT ... FOR UPDATE`；SQLite 单线程测试环境静默忽略该子句，语义仍正确），在锁内重读
-    并只在额度内自增，把「检查 + 占用」合成为原子操作。
+    🔴 **S19 原子性**：对当天计数行加行锁（``SELECT ... FOR UPDATE``；⚠️ SQLite 不支持该
+    子句、SQLAlchemy 会静默忽略 —— SQLite **单线程**测试环境语义正确；**并发正确性依赖
+    MySQL 行锁**，SQLite 多线程下不保证），在锁内重读并只在额度内自增，把「检查 + 占用」
+    合成为一个原子操作 —— 消除并发请求各自按同一份剩余额度满额外呼导致的**超发**。
 
-    语义：预留即代表**将要发生**一次外呼，任务随后失败也不回退 —— 成本护栏的方向（宁可少批，
-    不可超支）。
+    🔴 **S20 首次建行兜底**：并发首次调用会撞 ``day`` 唯一键，用 ``begin_nested()``
+    （SAVEPOINT）包住以便安全重读。
+
+    🔴 **S21 只增不减**：预留即代表**将要发生**一次外呼，任务随后失败也不回退 —— 成本护栏
+    的方向（宁可少批，不可超支）。
+
+    实现见 ``app.services.ai_quota.reserve_daily_row``（五张日表共用的同一份骨架）。
     """
     if n <= 0:
         return 0
     limit = get_ai_daily_limit(db)
     if limit <= 0:
         return 0
-    day = _db_today(db)
-
-    row = db.query(AiUsageDaily).filter(AiUsageDaily.day == day).with_for_update().first()
-    if row is None:
-        # 首次创建当天行：并发下可能撞 `day` 唯一索引，用 SAVEPOINT 包住以便安全重读
-        try:
-            with db.begin_nested():
-                db.add(AiUsageDaily(day=day, call_count=0))
-            db.commit()
-        except IntegrityError:
-            db.rollback()
-        row = (
-            db.query(AiUsageDaily)
-            .filter(AiUsageDaily.day == day)
-            .with_for_update()
-            .first()
-        )
-        if row is None:
-            return 0
-
-    used = int(row.call_count or 0)
-    take = max(0, min(n, limit - used))
-    if take:
-        row.call_count = used + take
-        db.commit()
-    return take
+    # 平台池表不含 `school_id`，定位键只有 `day`（当天唯一行）。
+    return reserve_daily_row(
+        db,
+        AiUsageDaily,
+        key_filters={"day": _db_today(db)},
+        limit=limit,
+        n=n,
+    )
 
 
 # ---------------- 校级池原语（docs/DESIGN-AI校级能力.md §3 D2/D4） ----------------
@@ -367,6 +355,8 @@ def reserve_school_quota(db: Session, school_id: int | None, n: int) -> int:
 
     🔴 建行时**显式赋 `school_id`**（铁律 #6）：超管上下文 `before_flush` 不回填，漏赋会落
     NULL 且 NOT NULL 约束直接报错。
+
+    实现见 ``app.services.ai_quota.reserve_daily_row``（五张日表共用的同一份骨架）。
     """
     if n <= 0:
         return 0
@@ -375,40 +365,13 @@ def reserve_school_quota(db: Session, school_id: int | None, n: int) -> int:
         return n
     if limit <= 0:
         return 0
-    day = _db_today(db)
-
-    row = (
-        db.query(AiUsageDailySchool)
-        .filter(AiUsageDailySchool.day == day, AiUsageDailySchool.school_id == school_id)
-        .with_for_update()
-        .first()
+    return reserve_daily_row(
+        db,
+        AiUsageDailySchool,
+        key_filters={"day": _db_today(db), "school_id": school_id},
+        limit=limit,
+        n=n,
     )
-    if row is None:
-        # 首次创建该校当天行：并发下可能撞 `(day, school_id)` 唯一约束，SAVEPOINT 兜底
-        try:
-            with db.begin_nested():
-                db.add(AiUsageDailySchool(day=day, school_id=school_id, call_count=0))
-            db.commit()
-        except IntegrityError:
-            db.rollback()
-        row = (
-            db.query(AiUsageDailySchool)
-            .filter(
-                AiUsageDailySchool.day == day,
-                AiUsageDailySchool.school_id == school_id,
-            )
-            .with_for_update()
-            .first()
-        )
-        if row is None:
-            return 0
-
-    used = int(row.call_count or 0)
-    take = max(0, min(n, limit - used))
-    if take:
-        row.call_count = used + take
-        db.commit()
-    return take
 
 
 def can_grade(db: Session, school_id: int | None = None) -> tuple[bool, str]:

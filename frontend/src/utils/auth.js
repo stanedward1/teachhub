@@ -65,6 +65,11 @@ export function clearRefreshToken() {
 function _syncStore() {
   const pinia = getActivePinia()
   if (!pinia) return
+  // ⚠️ 这里的动态 import 是**有意保留**的，不是优化点：`stores/auth.js:3` 静态 import 了
+  // 本模块（utils/auth），本模块再静态反向 import 就构成 ESM 循环依赖（`store→utils→store`，
+  // 初始化期可能 TDZ）。代价是 rollup 会报一条「dynamically imported but also statically
+  // imported ⇒ 不会分包」的 warning：本模块与 stores/auth 都必然在主 chunk，**这句 await
+  // import 不产生任何分包收益**，只是绕开循环依赖的手段。勿再当「懒加载」优化点改回静态。
   import('../stores/auth').then(({ useAuthStore }) => {
     const store = useAuthStore(pinia)
     const token = getToken()

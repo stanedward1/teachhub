@@ -22,7 +22,6 @@ from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.audit import audit
 from app.database import get_db
 from app.deps import require_super_admin
 from app.schemas import BackupNoteIn, RestoreIn
@@ -59,12 +58,10 @@ def upload_backup(
 
     🔴 走 service 的**流式**接收（R-4）：先 ``file.file.read()`` 再判大小，等于让
     任意大的 body 先占满内存、413 永远发不出去。
+    🔴 事务边界在 service（``receive_uploaded_backup`` 内 ``audit`` + ``commit``）：
+    路由层不再自行提交，与 ``create_backup`` / ``delete_backup`` 同口径。
     """
-    item = backup_service.receive_uploaded_backup(file.file, file.filename or "")
-    audit(db, user, "upload_backup", target=f"数据库备份-{item['name']}",
-          detail=item["size_text"])
-    db.commit()
-    return item
+    return backup_service.receive_uploaded_backup(db, user, file.file, file.filename or "")
 
 
 @router.get("/{name}/download")

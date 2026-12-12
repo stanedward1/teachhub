@@ -2,9 +2,12 @@
 
 与既有同步 AI 链路（``ai_analysis``）完全同构的三件套与铁律
 ------------------------------------------------------------
-1. 🔴 **外呼唯一入口是 ``ai_grading._call_model``**：项目铁律「新增外呼入口 = 违规」。
+1. 🔴 **外呼出口共 3 处受控**（``ai_grading._call_model`` / ``ai_companion.ask`` /
+   ``ai_client.test_connection``）：项目铁律「新增第 4 处外呼入口 = 违规」。
    本模块与 ``ai_analysis`` 一样，只组装 messages，外呼一律经 ``_call_model``
    （截断重试、``thinking`` 关闭、账号级错误人话提示都在那里统一收口）。
+   ⚠️ 别再写成「唯一入口是 ``_call_model``」—— 这句假声明曾掩盖 RBT-138：学伴那处
+   直连外呼因此长期没人检查「外呼前归还连接」，事务横跨 25s 打满连接池。
 2. 🔴 **额度双闸预留**：``can_grade`` 只是前置检查；真正的护栏是
    ``reserve_school_quota`` → ``reserve_quota`` 两个原子预留（学校池先扣、平台池后扣，
    顺序照抄 ``request_grading`` / ``ai_analysis``）。被 ``can_grade`` / 在途去重

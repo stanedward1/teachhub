@@ -506,8 +506,12 @@ def save_uploaded_backup(data: bytes, filename: str) -> dict:
     }
 
 
-def receive_uploaded_backup(stream, filename: str) -> dict:
-    """**分块限额读取**上传的 ``.sql``，返回落盘后的文件条目。
+def receive_uploaded_backup(db: Session, user, stream, filename: str) -> dict:
+    """**分块限额读取**上传的 ``.sql``，落盘 + 写审计并提交，返回文件条目。
+
+    🔴 事务边界归 service（与 ``create_backup`` / ``delete_backup`` 同口径）：路由层
+    只做参数转发，不再自行 ``audit()`` + ``db.commit()``（原 ``routers/backups.py:66``
+    是全仓唯一自行提交的 router，见 REVIEW-2026-12-08 §四）。
 
     🔴 必须分块读（R-4）：``file.file.read()`` 会把整个请求体先读进内存，而
     ``MAX_UPLOAD_SIZE``（20MB）的 413 是在内存已被占满**之后**才触发的 —— 一个 2GB 的
@@ -532,7 +536,11 @@ def receive_uploaded_backup(stream, filename: str) -> dict:
                 status_code=413, detail=f"备份文件超过 {limit / 1024 / 1024:g}MB 上限"
             )
         chunks.append(chunk)
-    return save_uploaded_backup(b"".join(chunks), filename)
+    item = save_uploaded_backup(b"".join(chunks), filename)
+    audit(db, user, "upload_backup", target=f"数据库备份-{item['name']}",
+          detail=item["size_text"])
+    db.commit()
+    return item
 
 
 def delete_backup(db: Session, name: str, user) -> dict:
