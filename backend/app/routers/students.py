@@ -15,6 +15,7 @@ from app.schemas import (
     ClassroomListOut,
     ClassroomUpdateIn,
     ClassTeacherIn,
+    OkOut,
     SchoolCreateIn,
     SchoolStatusIn,
     SchoolUpdateIn,
@@ -46,7 +47,7 @@ def update_school(school_id: int, payload: SchoolUpdateIn, user: User = Depends(
     return students_service.update_school(db, user, school_id, payload.model_dump(exclude_unset=True))
 
 
-@router.delete("/schools/{school_id}")
+@router.delete("/schools/{school_id}", response_model=OkOut)
 def delete_school(school_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return students_service.delete_school(db, user, school_id)
 
@@ -82,7 +83,7 @@ def update_classroom(class_id: int, payload: ClassroomUpdateIn, user: User = Dep
     return students_service.update_classroom(db, user, class_id, payload.model_dump(exclude_unset=True))
 
 
-@router.delete("/classrooms/{class_id}")
+@router.delete("/classrooms/{class_id}", response_model=OkOut)
 def delete_classroom(class_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return students_service.delete_classroom(db, user, class_id)
 
@@ -100,7 +101,7 @@ def add_class_teacher(class_id: int, payload: ClassTeacherIn, user: User = Depen
     return students_service.add_class_teacher(db, user, class_id, payload.model_dump(exclude_unset=True))
 
 
-@router.delete("/classrooms/{class_id}/teachers/{teacher_id}")
+@router.delete("/classrooms/{class_id}/teachers/{teacher_id}", response_model=OkOut)
 def remove_class_teacher(class_id: int, teacher_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """移除科任老师（仅管理员）。"""
     return students_service.remove_class_teacher(db, user, class_id, teacher_id)
@@ -133,7 +134,7 @@ def update_student(student_id: int, payload: StudentUpdateIn, user: User = Depen
     return students_service.update_student(db, user, student_id, payload)
 
 
-@router.delete("/students/{student_id}")
+@router.delete("/students/{student_id}", response_model=OkOut)
 def delete_student(student_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return students_service.delete_student(db, user, student_id)
 

@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.constants import DEFAULT_PAGE_SIZE
 from app.routers.workbench._common import get_current_user, get_db, new_router
-from app.schemas import LeaveIn, LeaveListOut, LeaveOut, LeaveUpdateIn
+from app.schemas import LeaveIn, LeaveListOut, LeaveOut, LeaveUpdateIn, OkOut
 from app.services.workbench import leaves_service
 
 router = new_router("请假/考勤")
@@ -36,6 +36,6 @@ def update_leave(leave_id: int, payload: LeaveUpdateIn, user=Depends(get_current
     return leaves_service.update_leave(db, user, leave_id, payload)
 
 
-@router.delete("/leaves/{leave_id}")
+@router.delete("/leaves/{leave_id}", response_model=OkOut)
 def delete_leave(leave_id: int, user=Depends(get_current_user), db: Session = Depends(get_db)):
     return leaves_service.delete_leave(db, user, leave_id)

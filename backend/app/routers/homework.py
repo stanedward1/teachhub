@@ -21,12 +21,14 @@ from app.schemas import (
     AssignmentDetailOut,
     AssignmentListOut,
     AssignmentUpdateIn,
+    CompanionDeleteOut,
     ExcellentCommentIn,
     ExcellentMarkIn,
     ExcellentWorkDetailOut,
     ExcellentWorkListOut,
     GroupRenameIn,
     MySubmissionListOut,
+    OkOut,
     PeerReviewAssignIn,
     PeerReviewSubmitIn,
     SubmissionCommentIn,
@@ -99,7 +101,7 @@ def assignment_copy_targets(
     return homework_service.copy_targets(db, assignment_id, user)
 
 
-@router.delete("/assignments/{assignment_id}")
+@router.delete("/assignments/{assignment_id}", response_model=OkOut)
 def delete_assignment(
     assignment_id: int, user=Depends(require_teacher), db: Session = Depends(get_db)
 ):
@@ -216,7 +218,9 @@ def add_submission_comment(
     return homework_service.add_submission_comment(db, submission_id, payload.model_dump(), user)
 
 
-@router.delete("/submissions/{submission_id}/comments/{comment_id}")
+@router.delete(
+    "/submissions/{submission_id}/comments/{comment_id}", response_model=OkOut
+)
 def delete_submission_comment(
     submission_id: int,
     comment_id: int,
@@ -253,7 +257,7 @@ def mark_excellent(
     return homework_service.mark_excellent(db, submission_id, payload.model_dump(exclude_unset=True), user)
 
 
-@router.delete("/submissions/{submission_id}/excellent")
+@router.delete("/submissions/{submission_id}/excellent", response_model=OkOut)
 def unmark_excellent(
     submission_id: int, user=Depends(require_teacher), db: Session = Depends(get_db)
 ):
@@ -332,7 +336,7 @@ def peer_review_progress(
     return peer_review_service.peer_review_progress(db, assignment_id, user)
 
 
-@router.delete("/peer-reviews/{peer_review_id}")
+@router.delete("/peer-reviews/{peer_review_id}", response_model=OkOut)
 def delete_peer_review(
     peer_review_id: int,
     user=Depends(require_teacher),
@@ -488,7 +492,7 @@ def companion_quota(
     return ai_companion.quota(db, assignment_id, user)
 
 
-@router.delete("/assignments/{assignment_id}/companion")
+@router.delete("/assignments/{assignment_id}/companion", response_model=CompanionDeleteOut)
 def companion_clear(
     assignment_id: int,
     user=Depends(require_student),

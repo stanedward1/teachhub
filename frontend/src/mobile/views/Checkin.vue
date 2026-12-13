@@ -55,16 +55,15 @@
       </van-cell>
     </van-cell-group>
     <!--
-      失败提示与空态必须分开（VUE-16）：名单加载失败时**不能**落成「暂无学生」—— 那是把网络故障说成业务
-      事实，老师会以为这个班没有学生；班级列表失败（classesError）与「真的没带班」也要分开，前者给重试入口。
+      失败 / 加载中 / 真空态 三态互斥且无缝隙（VUE-16 + VUE-19）：名单加载失败时**不能**落成「暂无学生」
+      —— 那是把网络故障说成业务事实，老师会以为这个班没有学生；班级列表失败（classesError）与「真的没带班」
+      也要分开，前者给重试入口。中间那支「加载中」同样不可省：请求在途时上面两态的条件都不成立，缺了它整屏纯白。
     -->
     <van-empty v-if="loadError && !students.length" description="加载名单失败">
       <van-button round type="primary" size="small" @click="load">重新加载</van-button>
     </van-empty>
-    <van-empty
-      v-else-if="!loading && !students.length && !classesLoading"
-      :description="emptyText"
-    >
+    <MLoading v-else-if="!students.length && (loading || classesLoading)" />
+    <van-empty v-else-if="!students.length" :description="emptyText">
       <van-button v-if="classesError" round type="primary" size="small" @click="reloadClasses"
         >重新加载</van-button
       >
@@ -90,6 +89,8 @@ import { showToast, showSuccessToast } from '../vant-fn'
 import { attendanceApi } from '../../api'
 import { formatDate } from '../../utils/date'
 import { useClassOptions } from '../composables/useClassOptions'
+import { useLoadError } from '../composables/useLoadError'
+import MLoading from '../components/MLoading.vue'
 
 const { classId, classOptions, classesError, classesLoading, loadClasses, reloadClasses } =
   useClassOptions(load)
@@ -98,9 +99,8 @@ const students = ref([])
 const loading = ref(false)
 const saving = ref(false)
 const showCalendar = ref(false)
-/** 名单是否加载失败：与「该班真的没有在籍学生」必须分开 —— 失败后若不留标志，页面只能落到
- * 「请先选择班级」空态，等于把网络故障说成了业务事实。 */
-const loadError = ref(false)
+/** 名单是否加载失败（共享实现）：与「该班真的没有在籍学生」必须分开。 */
+const { loadError, resetLoadError, setLoadError } = useLoadError()
 
 const showAction = ref(false)
 const currentStudent = ref(null)
@@ -132,7 +132,7 @@ let loadSeq = 0
 async function load() {
   if (!classId.value) {
     students.value = []
-    loadError.value = false
+    resetLoadError()
     return
   }
   const seq = ++loadSeq
@@ -140,7 +140,7 @@ async function load() {
   const targetClassId = classId.value
   const targetDate = date.value
   loading.value = true
-  loadError.value = false
+  resetLoadError()
   try {
     const res = await attendanceApi.list({ class_id: targetClassId, date: targetDate })
     if (seq !== loadSeq) return
@@ -149,7 +149,7 @@ async function load() {
     if (seq !== loadSeq) return
     // 只置错误标志、**不清 students**：同班刷新失败时表里仍是本班数据，清空会把「有数据但刷新失败」
     // 伪装成空态。换班/换日期的「残留上一班名单」由 onClassChange / onDateConfirm 在请求前清空解决。
-    loadError.value = true
+    setLoadError()
     showToast('加载名单失败，请重试')
   } finally {
     if (seq === loadSeq) loading.value = false
@@ -192,7 +192,7 @@ function onSelectStatus(action) {
  */
 function onClassChange() {
   students.value = []
-  loadError.value = false
+  resetLoadError()
   load()
 }
 
@@ -201,7 +201,7 @@ function onDateConfirm(d) {
   date.value = formatDate(d)
   showCalendar.value = false
   students.value = []
-  loadError.value = false
+  resetLoadError()
   load()
 }
 

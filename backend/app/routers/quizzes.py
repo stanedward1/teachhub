@@ -19,6 +19,7 @@ from app.database import get_db
 from app.deps import get_current_user, require_student, require_teacher
 from app.schemas import (
     GradeIn,
+    OkOut,
     QuizAttemptDetailOut,
     QuizAttemptListOut,
     QuizCreateIn,
@@ -95,7 +96,7 @@ def update_quiz(
     return quiz_service.update_quiz(db, quiz_id, _payload_dict(payload), user)
 
 
-@router.delete("/{quiz_id}")
+@router.delete("/{quiz_id}", response_model=OkOut)
 def delete_quiz(quiz_id: int, user=Depends(require_teacher), db: Session = Depends(get_db)):
     return quiz_service.delete_quiz(db, quiz_id, user)
 

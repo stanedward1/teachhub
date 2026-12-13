@@ -415,7 +415,7 @@ def _reconcile_interrupted_grading() -> None:
         db.close()
 
 
-@app.get("/")
+@app.get("/", tags=["运维"])
 def root():
     # 单端口部署时根路径必须给前端入口：否则用户打开域名看到的是下面这段 JSON。
     # 注意 FastAPI 按**注册顺序**匹配：此路由在 import 期注册，早于 `_mount_frontend()`
@@ -430,7 +430,7 @@ def root():
     return info
 
 
-@app.get("/health")
+@app.get("/health", tags=["运维"])
 def health():
     """健康检查（公开）。
 
@@ -469,7 +469,7 @@ def _is_internal_client(request: Request) -> bool:
     return any(ip in net for net in _METRICS_ALLOWED_NETWORKS)
 
 
-@app.get("/metrics")
+@app.get("/metrics", tags=["运维"])
 def metrics(request: Request):
     """Prometheus 指标端点：供 Prometheus / Grafana 抓取。
 

@@ -1,23 +1,27 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { getToken, getUser, getLastSchoolId, setLastSchoolId } from '../utils/auth'
 
-const TOKEN_KEY = 'teachhub_token'
-const USER_KEY = 'teachhub_user'
-const REFRESH_TOKEN_KEY = 'refresh_token'
+import {
+  clearAuthStorage,
+  readLastSchoolId,
+  readToken,
+  readUser,
+  writeAuth,
+  writeLastSchoolId,
+} from '../utils/tokenStorage'
 
 /**
  * 认证状态 store：统一管理 token / 用户信息 / 角色判断 / 学校上下文，
- * 作为响应式视图层（组件内用），底层读写复用与 utils/auth.js 相同的
- * localStorage key，因此两者数据永远一致。
+ * 作为响应式视图层（组件内用）。持久化读写统一走 `utils/tokenStorage`（唯一真源），
+ * 因此本 store 与 `utils/auth.js` 的数据永远一致。
  *
- * 注意：本 store 的 setAuth/clearAuth 直接操作 localStorage（内联 key），
- * 不调用 utils 的 setAuth/clearAuth，避免「store→utils→_syncStore→store」递归。
- * 反向路径（utils.setAuth 被调用）由 utils 的 _syncStore 惰性同步回本 store。
+ * 注意：本 store 的 setAuth/clearAuth 直接调 `tokenStorage`（不调 utils 的 setAuth），
+ * 避免「store→utils→_syncStore→store」的递归。
+ * 反向路径（utils.setAuth 被调用）由 utils 的 _syncStore 同步回本 store。
  */
 export const useAuthStore = defineStore('auth', () => {
-  const token = ref(getToken())
-  const user = ref(getUser())
+  const token = ref(readToken())
+  const user = ref(readUser())
 
   // 角色判断（响应式）
   const isStudent = computed(() => user.value?.role === 'student')
@@ -37,20 +41,14 @@ export const useAuthStore = defineStore('auth', () => {
   function setAuth(t, u, rt) {
     token.value = t
     user.value = u
-    localStorage.setItem(TOKEN_KEY, t)
-    localStorage.setItem(USER_KEY, JSON.stringify(u))
-    // 仅显式传入时才更新 refresh token，避免误清已有值
-    if (rt !== undefined && rt !== null) {
-      localStorage.setItem(REFRESH_TOKEN_KEY, rt)
-    }
+    // 「仅显式传入才更新 refresh token」的语义在 tokenStorage.writeAuth 内
+    writeAuth(t, u, rt)
   }
 
   function clearAuth() {
     token.value = ''
     user.value = null
-    localStorage.removeItem(TOKEN_KEY)
-    localStorage.removeItem(USER_KEY)
-    localStorage.removeItem(REFRESH_TOKEN_KEY)
+    clearAuthStorage()
   }
 
   return {
@@ -64,7 +62,8 @@ export const useAuthStore = defineStore('auth', () => {
     schoolId,
     setAuth,
     clearAuth,
-    getLastSchoolId,
-    setLastSchoolId,
+    // 对外仍沿用这两个名字（调用方一直这么取），实现下沉到 tokenStorage
+    getLastSchoolId: readLastSchoolId,
+    setLastSchoolId: writeLastSchoolId,
   }
 })

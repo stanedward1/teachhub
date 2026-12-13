@@ -18,6 +18,7 @@ from app.schemas import (
     AiCredentialSettingIn,
     AiCredentialTestSettingIn,
     AiGradingSettingIn,
+    OkOut,
     PromotionExecuteIn,
     RegistrationSettingIn,
     SchoolAiSettingIn,
@@ -51,7 +52,7 @@ def reset_password(user_id: int, payload: AdminPasswordResetIn, user=Depends(adm
     return admin_service.reset_password(db=db, user_id=user_id, payload=payload.model_dump(exclude_unset=True), user=user)
 
 
-@router.delete("/admin/users/{user_id}")
+@router.delete("/admin/users/{user_id}", response_model=OkOut)
 def delete_user(user_id: int, user=Depends(admin_dep), db: Session = Depends(get_db)):
     return admin_service.delete_user(db=db, user_id=user_id, user=user)
 

@@ -15,11 +15,17 @@
           :label="`${l.reason || '未填写'} · ${l.start_date || ''} ~ ${l.end_date || ''}`"
         >
           <template #value>
+            <!--
+              销假按钮：`:loading` 只做视觉，**连点仍会触发两次** ⇒ approve() 里另有在途守卫
+              （照 Assignments.vue 的 aiGradingId 样板：`:loading` + 在途变量）。按行比对 id，
+              只有正在销假的那一行转圈。
+            -->
             <van-button
               v-if="l.status !== '已销假'"
               size="small"
               type="primary"
               plain
+              :loading="approvingId === l.id"
               @click.stop="approve(l)"
             >
               销假
@@ -29,17 +35,15 @@
         </van-cell>
       </van-cell-group>
       <!--
-        失败态与空态必须互斥（VUE-16）：接口挂掉时不能落成「暂无请假记录」，否则老师会以为真的没人请假。
-        已有数据时不清屏，只在顶部给横幅 + 重试（本页失败不再弹 toast，错误在页面内呈现）。
+        失败态 / 加载中 / 真空态 三态互斥且无缝隙（VUE-16 + VUE-19）：
+        「已有数据 → 顶部横幅」「无数据且失败 → 整屏失败态」「无数据且在途 → 加载中」「无数据且成功 → 空态」。
+        少了「加载中」这一支，重试/首载期间前两者都因条件为假而落空 ⇒ 整屏纯白。
       -->
-      <div v-if="loadError && items.length" class="m-error-bar">
-        <van-icon name="warning-o" size="16" />
-        <span class="m-error-text">请假记录加载失败</span>
-        <van-button size="mini" type="primary" plain @click="load">重试</van-button>
-      </div>
+      <MErrorBar v-if="loadError && items.length" text="请假记录加载失败" @retry="load" />
       <van-empty v-if="loadError && items.length === 0" description="请假记录加载失败">
         <van-button round type="primary" size="small" @click="load">重新加载</van-button>
       </van-empty>
+      <MLoading v-else-if="items.length === 0 && loading" />
       <van-empty v-else-if="!loading && items.length === 0" description="暂无请假记录" />
     </van-pull-refresh>
 
@@ -103,14 +107,18 @@ import { showConfirmDialog, showSuccessToast, showToast } from '../vant-fn'
 import { leaveApi } from '../../api'
 import { mobileApi } from '../api/mobile'
 import { formatDate } from '../../utils/date'
+import { useLoadError } from '../composables/useLoadError'
+import MErrorBar from '../components/MErrorBar.vue'
+import MLoading from '../components/MLoading.vue'
 
 const statusTab = ref('登记')
 const items = ref([])
 const loading = ref(false)
 const refreshing = ref(false)
-/** 请假记录是否加载失败：与「真的没有请假记录」必须分开 —— 失败后若不留标志，页面只能落到
- * 「暂无请假记录」空态，等于把网络故障说成了业务事实，且没有重试入口。 */
-const loadError = ref(false)
+/** 请假记录是否加载失败（共享实现）：与「真的没有请假记录」必须分开。 */
+const { loadError, resetLoadError, setLoadError } = useLoadError()
+/** 正在销假的记录 id：null 表示无在途请求。Vant 的 `:loading` 只是视觉，连点仍会二次触发。 */
+const approvingId = ref(null)
 
 // 新增请假
 const showCreate = ref(false)
@@ -138,7 +146,7 @@ let loadSeq = 0
 async function load() {
   const seq = ++loadSeq
   loading.value = true
-  loadError.value = false
+  resetLoadError()
   try {
     const res = await leaveApi.list({ status: statusTab.value, page_size: 100 })
     if (seq !== loadSeq) return
@@ -146,8 +154,8 @@ async function load() {
   } catch (e) {
     if (seq !== loadSeq) return
     // 刻意**不弹 toast**：错误在页面内呈现（失败态 + 重试按钮）。也不清 items —— 有数据时保留上次结果，
-    // 由模板顶部的横幅告知「这次刷新失败」，避免一次网络抖动把已看到的记录整屏抹掉。
-    loadError.value = true
+    // 由顶部横幅告知「这次刷新失败」，避免一次网络抖动把已看到的记录整屏抹掉。
+    setLoadError()
   } finally {
     if (seq === loadSeq) {
       loading.value = false
@@ -156,18 +164,33 @@ async function load() {
   }
 }
 
+/**
+ * 销假：**必须防重入**。`showConfirmDialog` 是异步的、`leaveApi.update` 也是，连点两次会走两遍
+ * 「确认 → PATCH → 成功 toast + 刷新」，于是同一条记录被重复 PATCH、连弹两次「已销假」。
+ *
+ * 守卫刻意放在**确认框之前**：连点时第二次点击要尽早被挡住，否则会叠出两个确认框
+ * （模态框渲染出来之前的那一小段窗口足够双击）。因此 `finally` 必须复位 —— 取消/异常都要解锁，
+ * 否则一次取消就把整页的销假按钮永久锁死。`removing`（Assignments 的删除）是同一范式。
+ */
 async function approve(l) {
+  if (approvingId.value !== null) return // 已有一行在销假（含确认框在等用户点）：忽略本次触发
+  approvingId.value = l.id
   try {
-    await showConfirmDialog({ title: '销假确认', message: `确认为「${l.student_name}」办理销假？` })
-  } catch {
-    return
-  }
-  try {
+    try {
+      await showConfirmDialog({
+        title: '销假确认',
+        message: `确认为「${l.student_name}」办理销假？`,
+      })
+    } catch {
+      return // 用户取消：静默返回，不弹任何提示（finally 仍会复位）
+    }
     await leaveApi.update(l.id, { status: '已销假' })
     showSuccessToast('已销假')
     load()
   } catch (e) {
     // 已由全局拦截器提示（request.js 在 /m* 路由走 showToast），不重复弹窗
+  } finally {
+    approvingId.value = null
   }
 }
 
@@ -232,20 +255,6 @@ onMounted(load)
 <style scoped>
 .m-leaves {
   padding-bottom: 70px;
-}
-.m-error-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 8px 16px 0;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: #fff7e6;
-  color: #d46b08;
-  font-size: 13px;
-}
-.m-error-text {
-  flex: 1;
 }
 .m-fab {
   position: fixed;

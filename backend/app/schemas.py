@@ -659,6 +659,60 @@ class _ORMOut(BaseModel):
     model_config = ConfigDict(from_attributes=True, extra="ignore")
 
 
+# ============================================================
+# DELETE 类接口的统一回执模型（补 28 个 DELETE 的 0 契约缺口）
+#
+# 背景：本轮之前 **28 个 DELETE 全部没有 `response_model`**，OpenAPI 里 200 响应体是
+# `{}` —— 前端只能靠 `res.data.ok` 猜，服务层一旦改形状（`{"ok": true}` → `{}`）无人
+# 察觉。这里按**真实返回形状**收口，绝不「凭想象套一个模型」：
+# 本项目 `_ReadOut` / `_ORMOut` 都是 `extra="ignore"`，所以「模型声明得比真实返回少」
+# 不会报错，只会静默丢字段（接口 200、日志干净、前端少一块数据）—— 历史上反复踩过。
+# 因此三处模型与 service 层 `return` 的键集合必须逐字对齐：
+#   - `OkOut`            ← 26 个 DELETE 的 `return {"ok": True}`
+#   - `CompanionDeleteOut` ← `DELETE /api/homework/assignments/{id}/companion` 的 `{"deleted": n}`
+#   - `BackupDeleteOut`  ← `DELETE /api/admin/backups/{name}` 的 `{"ok", "name", "removed"}`
+# ============================================================
+
+
+class OkOut(BaseModel):
+    """DELETE 类接口的统一回执：``{"ok": true}``。
+
+    28 个 DELETE 原本 0 契约，响应体形状只有这一种时可一次收口。
+    `ok` 声明为必填（非 `bool | None`）：所有挂载它的路由都**必定**返回该键，
+    若哪天服务层漏了 `ok`，这里应当以 `ResponseValidationError` 炸出来，
+    而不是被 `extra="ignore"` + 可选默认值一起吞掉。
+    """
+    model_config = ConfigDict(extra="ignore")
+
+    ok: bool
+
+
+class CompanionDeleteOut(BaseModel):
+    """``DELETE /api/homework/assignments/{assignment_id}/companion`` 的回执。
+
+    与其余 DELETE **形状不同**（见 `ai_companion.clear` 的三条返回路径）：
+    `deleted` 是本次真正删掉的会话消息条数，幂等场景（无学生会话 / 无会话行）为 0。
+    🔴 不能复用 `OkOut` —— 那会把 `deleted` 静默丢掉，前端「已清空 N 条」变成 undefined。
+    """
+    model_config = ConfigDict(extra="ignore")
+
+    deleted: int
+
+
+class BackupDeleteOut(BaseModel):
+    """``DELETE /api/admin/backups/{name}`` 的回执。
+
+    `removed` 表示磁盘上的备份文件是否真的被删除（文件已被人工移走时为 False，
+    但调用仍是 200 —— 语义是「删除动作幂等成功」，不是「文件确实存在」）。
+    🔴 不能复用 `OkOut`：`name` / `removed` 是前端刷新列表与提示文案要用的字段。
+    """
+    model_config = ConfigDict(extra="ignore")
+
+    ok: bool
+    name: str
+    removed: bool
+
+
 class ScoreOut(_ORMOut):
     """成绩的一行（`scores_service`，写接口回显 + `GET /api/scores` 列表共用）。
 
@@ -943,6 +997,10 @@ class AssignmentOut(_ReadOut):
     creator_name: str | None = None
     attachment_count: int | None = None
     submission_count: int | None = None
+    # 🔴 口径（R3 契约审计）：**仅学生视角产出**，教师 / 学校管理员 / 超管视角
+    # `list_assignments` 恒不下发该键（教师看的是 `submission_count`，没有「我交了没」的概念）。
+    # 因此这里必须是可选 + 默认 None：声明成必填会让教师端作业列表直接 500。
+    # 反向也不成立 —— 前端不得把 `my_submitted is None` 读成「未提交」，那只是「该视角无此概念」。
     my_submitted: bool | None = None
 
 

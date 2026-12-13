@@ -3,7 +3,7 @@ from fastapi import Depends
 from sqlalchemy.orm import Session
 
 from app.routers.workbench._common import dep, get_current_user, get_db, new_router
-from app.schemas import ReportSaveIn
+from app.schemas import OkOut, ReportSaveIn
 from app.services.workbench import reports_service
 
 router = new_router("班级周报")
@@ -24,6 +24,6 @@ def save_report(payload: ReportSaveIn, user=Depends(dep), db: Session = Depends(
     return reports_service.save_report(db, user, payload)
 
 
-@router.delete("/reports/{report_id}")
+@router.delete("/reports/{report_id}", response_model=OkOut)
 def delete_report(report_id: int, user=Depends(get_current_user), db: Session = Depends(get_db)):
     return reports_service.delete_report(db, user, report_id)

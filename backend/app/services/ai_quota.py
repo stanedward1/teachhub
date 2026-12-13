@@ -27,8 +27,13 @@
 「测试都过了」就认为 SQLite 下也具备并发安全性。
 
 🔴 **S20 首次建行兜底**：并发首次调用会撞 ``(day, …)`` 唯一键，故用 ``begin_nested()``
-（SAVEPOINT）包住 INSERT，撞键时 ``rollback()`` 到保存点即可**安全重读**（不会连带回滚
-外层事务里已做的其他工作），重读后仍无行才返回 0。
+（SAVEPOINT）包住 ``INSERT + flush()``：撞键时 SQLAlchemy **只回滚到保存点**，外层事务里
+已做的其他工作不受影响，随后重读即可；重读后仍无行才返回 0。
+⚠️ 撞键后**绝不能再调 ``db.rollback()``**（RBT-139）：那是**整会话回滚**，会把调用方尚未
+提交的工作一起抹掉，与本节承诺正好相反。保存点已自动回滚，会话可直接继续用。
+⚠️ 只有**唯一键冲突**才算「并发建行」（RBT-142）：外键违反 / NOT NULL 等是数据本身有问题，
+必须记日志并抛出（见 ``_is_duplicate_key``），不能 ``return 0`` —— 否则调用方会把
+「数据错误」显示成「今日额度已用完」，用户被误导去等明天，且日志里什么都没留下。
 
 🔴 **S21 只增不减**：预留即代表**将要发生**一次外呼；随后失败 / 超时 / 任务被取消也
 **不回退**。这是成本护栏应有的方向 —— 「宁可少答，不可超支」。任何「顺手退还」的改动
@@ -41,8 +46,31 @@
 ``ask``、连接测试的 ``test_connection``）—— 一旦这里长出第 4 个入口，成本护栏与超时 /
 重试口径就全散了。
 """
+import logging
+
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
+
+
+def _is_duplicate_key(exc: IntegrityError) -> bool:
+    """``IntegrityError`` 是否为「唯一键冲突」（可安全重读），而非其他完整性错误。
+
+    🔴 判定必须精确（RBT-142）：``except IntegrityError`` 会把**外键违反**（MySQL 1452 /
+    SQLite "FOREIGN KEY constraint failed"）与 **NOT NULL** 一起吃进来。那不是「并发
+    首次建行」，而是**数据本身有问题**；若一并 ``return 0``，调用方会把它翻译成
+    「今日额度已用完 / 太忙」，用户被误导去等明天，真正的数据缺陷连日志都没有。
+
+    判据：pymysql 的 errno ``1062``（Duplicate entry），或 message 含
+    ``duplicate entry`` / ``unique constraint``。
+    """
+    orig = getattr(exc, "orig", None)
+    args = getattr(orig, "args", ()) or ()
+    if args and args[0] == 1062:
+        return True
+    text = str(orig or exc).lower()
+    return "duplicate entry" in text or "unique constraint" in text
 
 
 def reserve_daily_row(
@@ -85,19 +113,56 @@ def reserve_daily_row(
         # 保证原语自身「绝不在上限为 0 时写入」。
         return 0
 
+    if "day" not in key_filters:
+        # RDB-100：漏传 day 会让条件退化成「匹配任意当行」，静默改错一整天/整张表的计数
+        raise ValueError(
+            f"key_filters 必须包含 'day'（日表的定位键），实际为 {key_filters!r}"
+        )
+    if create_extra:
+        overlap = set(key_filters) & set(create_extra)
+        if overlap:
+            # RDB-100：重叠时 `{**key_filters, ..., **create_extra}` 会用 create_extra 静默覆盖定位值
+            raise ValueError(
+                f"create_extra 与 key_filters 键重叠 {sorted(overlap)}：同一列不要两处都传"
+            )
+
     conditions = [getattr(model, column) == value for column, value in key_filters.items()]
 
-    row = db.query(model).filter(*conditions).with_for_update().first()
-    if row is None:
+    # 🔴 先做**非锁定**探测，命中再升级为锁定读（RBT-141）：
+    # 行不存在时直接 `SELECT ... FOR UPDATE`，InnoDB 在 REPEATABLE READ 下取的是 **gap lock**；
+    # 两个请求同时对同一 gap 加锁、或与唯一键插入互锁，更容易先报 1213 死锁
+    # （`OperationalError`，不会被下面的 `except IntegrityError` 接住 ⇒ 直接冒泡 500）。
+    # 日表行**只增不删**（S21），所以「先查后锁」不引入更新丢失：命中的行会立刻被锁住重读。
+    row = db.query(model).filter(*conditions).first()
+    if row is not None:
+        # 锁定读：保证「检查剩余额度 + 占用额度」仍是原子的（S19）
+        row = db.query(model).filter(*conditions).with_for_update().first()
+        if row is None:
+            return 0  # 防御：日表不删行，仅并发回滚等极端情况下可能消失
+    else:
         # 首次创建当天行：并发下可能撞 `(day, …)` 唯一键，用 SAVEPOINT 包住以便安全重读。
         # SAVEPOINT 的意义：撞键时只回滚这一小段，外层事务里已做的其他工作不受影响。
         values = {**key_filters, "call_count": 0, **(create_extra or {})}
         try:
             with db.begin_nested():
                 db.add(model(**values))
+                # 显式 flush：约束冲突必须在这里抛，才能只回滚这一个 SAVEPOINT
+                db.flush()
             db.commit()
-        except IntegrityError:
-            db.rollback()
+        except IntegrityError as exc:
+            if not _is_duplicate_key(exc):
+                # 外键违反 / NOT NULL 等：数据本身有问题，按错误抛出，绝不译成「额度用完」
+                logger.warning(
+                    "AI 日表建行遇到非唯一键完整性错误，按数据错误抛出：%r", exc
+                )
+                db.rollback()
+                raise
+            # 唯一键撞车＝并发首次建行。SAVEPOINT 已在 with 退出时回滚到保存点，
+            # 外层事务完好 ⇒ 这里**不要** db.rollback()（RBT-139）。仅当 commit 阶段
+            # 才抛（极少见）时会话已失效，兜底回滚一次。
+            logger.info("并发首次建行撞唯一键，回落为重读：%r", key_filters)
+            if not db.is_active:
+                db.rollback()
         row = db.query(model).filter(*conditions).with_for_update().first()
         if row is None:
             return 0

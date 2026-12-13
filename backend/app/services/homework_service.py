@@ -878,9 +878,33 @@ def copy_targets(db: Session, assignment_id: int, user: User) -> dict:
 def delete_assignment(db: Session, assignment_id: int, user: User) -> dict:
     a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
     ensure_creator_or_admin(user, a.created_by, detail="只能删除自己创建的任务")
-    # 先记下附件路径，提交成功后再删文件（RBT-71）。已删的行不会再被读到，
+    # 先记下待删路径，提交成功后再删文件（RBT-71）。已删的行不会再被读到，
     # 晚删几百毫秒没有副作用；反过来（先删文件）一旦 commit 失败就是不可逆丢文件。
-    pending = [att.filepath for att in a.attachments]
+    #
+    # 🔴 两类路径都要收，且**必须在下方的 ``db.delete`` 之前**收（RBT-137）：
+    # 1. 任务附件 ``a.attachments``；
+    # 2. 学生提交 ``submissions.filepath`` —— 该表对 ``assignments`` 是
+    #    ``ondelete="CASCADE"``（模型无 submissions relationship，只有附件/分组），
+    #    ``db.delete(a)`` 一执行这些行在库里就没了，之后再查是**空集**。
+    #    学生提交附件同样要收集，否则 CASCADE 后成为永久孤儿（RBT-137）：
+    #    那条路径会失去**唯一**的引用记录 ⇒ 既回收不了，也无从查证它存在过，
+    #    与「漏删一个垃圾文件」不是同一量级（不可逆的丢数据）。
+    #
+    # 单条 filter 批量取（RBT-73，不得逐行 ``db.get``）。``skip_tenant_filter``：
+    # CASCADE 是按外键**全局**删的，若历史脏行的 ``school_id`` 为空/不匹配本租户，
+    # 带租户过滤会漏收却又照删 ⇒ 又是孤儿；``assignment_id`` 全局唯一，不存在越界。
+    pending = [att.filepath for att in a.attachments if att.filepath]
+    pending += [
+        filepath
+        for (filepath,) in db.query(Submission.filepath)
+        .execution_options(skip_tenant_filter=True)
+        .filter(Submission.assignment_id == assignment_id)
+        .all()
+        if filepath
+    ]
+    # 去重保序：附件与学生提交可能指向同一路径，同一学生也可能把同一 filepath
+    # 用在多份作业里（写入侧有意允许，文件归他）。
+    pending = list(dict.fromkeys(pending))
     db.delete(a)
     audit(db, user, "delete_assignment", target=f"作业#{assignment_id}", class_id=a.class_id)
     db.commit()
@@ -897,14 +921,14 @@ def list_submissions(
     page_size: int | None = None,
 ) -> dict:
     a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    _check_student_access(db, a, user)
+    stu = _check_student_access(db, a, user)
     check_teacher_assignment_access(db, user, a)
     # 🔴 select() 而非 db.query()：见 list_assignments 的同款说明（RBT-68）
     stmt = select(Submission).where(Submission.assignment_id == assignment_id)
-    if user.role == "student":
-        stu = get_student_by_account(db, user)
-        if not stu:
-            return {"items": [], "total": 0}
+    if stu is not None:
+        # 学生只看自己的提交。``stu`` 是 `_check_student_access` 刚解析出的**同一个**档案
+        # （SMP-91：不再重查）。「别无档案」分支已不可达 —— 学生走该函数时要么返回档案、
+        # 要么已抛 404「学生档案不存在」/403；``None`` 只可能来自非学生角色。
         stmt = stmt.where(Submission.student_id == stu.id)
     stmt = stmt.order_by(Submission.created_at.desc(), Submission.id.desc())
     rows, total = _paginate_or_all(db, stmt, page, page_size)
@@ -1144,12 +1168,13 @@ def get_submission(db: Session, submission_id: int, user: User) -> dict:
     """获取提交详情（含完整内容 + 教师点评列表）。"""
     s = get_or_404(db, Submission, submission_id, detail="提交不存在")
     a = db.get(Assignment, s.assignment_id)
-    _check_student_access(db, a, user)
+    # 学生的档案只解析一次，本函数后面（本人归属校验、互评均分）复用同一个对象（SMP-91）。
+    # 学生走 `_check_student_access` 时要么返回档案、要么已抛 404/403，故 ``None``
+    # 只可能来自教师/管理员；「无档案」与「定位不到档案 ⇒ 互评分置 None」两个分支因此不可达。
+    stu_me = _check_student_access(db, a, user)
     check_teacher_assignment_access(db, user, a)
-    if user.role == "student":
-        stu_me = get_student_by_account(db, user)
-        if not stu_me or s.student_id != stu_me.id:
-            raise HTTPException(status_code=403, detail="无权查看该提交")
+    if stu_me is not None and s.student_id != stu_me.id:
+        raise HTTPException(status_code=403, detail="无权查看该提交")
 
     d = to_dict(s)
     stu = db.get(Student, s.student_id)
@@ -1191,12 +1216,12 @@ def get_submission(db: Session, submission_id: int, user: User) -> dict:
     d["ai_grading"] = _ai_grading_out(ai_result, for_student=(user.role == "student"))
     # 互评均分（搭车字段）：教师/管理员恒可看；学生端**仅解锁后**返回，未解锁为 None
     # —— 明细一律走 received_peer_reviews 的 409 闸口（设计 §3.4 搭车字段口径）。
-    if user.role == "student":
-        stu_for_peer = get_student_by_account(db, user)
-        d["peer_avg_score"] = (
-            peer_review_service.peer_avg_for_student(db, submission_id, stu_for_peer.id)
-            if stu_for_peer
-            else None
+    # 学生/管理员分支：学生走本人视角（仅解锁后才给均分明细），其余走全班映射。
+    # ``stu_me`` 复用上方 `_check_student_access` 的解析结果（SMP-91），尽在此处只判 None：
+    # 学生**不可能**为 None（否则上方已 404/403），故原先的「无档案 ⇒ None」分支已删。
+    if stu_me is not None:
+        d["peer_avg_score"] = peer_review_service.peer_avg_for_student(
+            db, submission_id, stu_me.id
         )
     else:
         d["peer_avg_score"] = peer_review_service.peer_avg_score_map(db, [submission_id]).get(
@@ -1301,10 +1326,12 @@ def _apply_resubmission_ripples(
 
 def submit(db: Session, assignment_id: int, payload: dict, user: User) -> dict:
     a = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    _check_student_access(db, a, user)
-    # 学生档案定位（submissions.student_id 指向 students.id）
-    stu = get_student_by_account(db, user)
-    if not stu:
+    # 学生档案定位（submissions.student_id 指向 students.id）：复用 `_check_student_access`
+    # 的返回值，不再重查同一档案（SMP-91）。学生走该函数时要么返回档案、要么已 404/403；
+    # 这里的 ``None`` 守卫只对**非学生角色**的内部直调可达（路由挂了 ``require_student``），
+    # 保留是为维持原口径：非学生直调 404「学生档案不存在」，而不是 None.id 的 500。
+    stu = _check_student_access(db, a, user)
+    if stu is None:
         raise HTTPException(status_code=404, detail="学生档案不存在")
     content = (payload.get("content") or "").strip()
     filepath = payload.get("filepath")

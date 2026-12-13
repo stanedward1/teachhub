@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import require_super_admin
-from app.schemas import BackupNoteIn, RestoreIn
+from app.schemas import BackupDeleteOut, BackupNoteIn, RestoreIn
 from app.services import backup_service
 
 router = APIRouter(prefix="/api/admin/backups", tags=["数据库备份"])
@@ -83,6 +83,6 @@ def restore_backup(
     return backup_service.restore_backup(db, name, user, payload.confirm)
 
 
-@router.delete("/{name}")
+@router.delete("/{name}", response_model=BackupDeleteOut)
 def delete_backup(name: str, user=Depends(super_dep), db: Session = Depends(get_db)):
     return backup_service.delete_backup(db, name, user)

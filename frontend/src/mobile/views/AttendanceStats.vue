@@ -53,17 +53,22 @@
       </van-cell-group>
     </div>
     <!--
-      无数据时三种成因必须互斥（VUE-16）：①班级列表加载失败 ②统计接口加载失败 ③真的没数据。
-      原实现只有一句「请先选择班级」，把 ①② 都说成业务事实，且没有任何重试入口。加载中（含班级列表在途）
-      既不算空态也不算失败态。
+      无数据时**四态**互斥且无缝隙（VUE-16 失败态 / VUE-19 加载态）：
+      ①班级列表加载失败 ②统计接口加载失败 ③加载中 ④真的没数据。
+      ③ 不可省：重试或首载期间 ①② 因 `loadError`/`classesError` 为假而落空、④ 因 `loading` 为真而
+      落空，缺了它整屏就是纯白（慢网下点「重新加载」后只看到空白）。挂到 `<template v-else>` 上是为了
+      让「有数据」与这四态在结构上就不可能同时成立，无需每支再重复 `!summary`。
     -->
-    <van-empty v-if="!summary && classesError" description="班级列表加载失败">
-      <van-button round type="primary" size="small" @click="reloadClasses">重新加载</van-button>
-    </van-empty>
-    <van-empty v-else-if="!summary && loadError" description="统计数据加载失败">
-      <van-button round type="primary" size="small" @click="load">重新加载</van-button>
-    </van-empty>
-    <van-empty v-else-if="!summary && !loading && !classesLoading" :description="emptyText" />
+    <template v-else>
+      <van-empty v-if="classesError" description="班级列表加载失败">
+        <van-button round type="primary" size="small" @click="reloadClasses">重新加载</van-button>
+      </van-empty>
+      <van-empty v-else-if="loadError" description="统计数据加载失败">
+        <van-button round type="primary" size="small" @click="load">重新加载</van-button>
+      </van-empty>
+      <MLoading v-else-if="loading || classesLoading" />
+      <van-empty v-else :description="emptyText" />
+    </template>
   </div>
 </template>
 
@@ -72,15 +77,16 @@ import { computed, onMounted, ref } from 'vue'
 import { attendanceApi } from '../../api'
 import { formatDate } from '../../utils/date'
 import { useClassOptions } from '../composables/useClassOptions'
+import { useLoadError } from '../composables/useLoadError'
+import MLoading from '../components/MLoading.vue'
 
 const { classId, classOptions, classesError, classesLoading, loadClasses, reloadClasses } =
   useClassOptions(load)
 const range = ref('7')
 const summary = ref(null)
 const loading = ref(false)
-/** 统计接口是否加载失败：与「该班真的没有考勤数据」必须分开 —— 失败后若不留标志，页面只能落到
- * 「请先选择班级」空态，等于把网络/权限故障说成了业务事实。 */
-const loadError = ref(false)
+/** 统计接口是否加载失败（共享实现，见 composables/useLoadError.js）：与「该班真的没有考勤数据」必须分开。 */
+const { loadError, resetLoadError, setLoadError } = useLoadError()
 
 /** 空态文案：只在「既没失败、也不在加载中」时才会被读到（失败两态由各自的分支先行拦下），
  * 因此这里只需区分「没带班 / 还没选班 / 该班没数据」三种真实业务成因。 */
@@ -120,21 +126,21 @@ let loadSeq = 0
  */
 function onFilterChange() {
   summary.value = null
-  loadError.value = false
+  resetLoadError()
   load()
 }
 
 async function load() {
   // 还没选中班级（含「班级列表没拉回来」）：清掉失败标志，由 emptyText / classesError 决定展示哪一态
   if (!classId.value) {
-    loadError.value = false
+    resetLoadError()
     return
   }
   const seq = ++loadSeq
   // 固定本次目标：await 期间 classId/range 可能已被改掉，不能用实时值写结果判定
   const targetClassId = classId.value
   loading.value = true
-  loadError.value = false
+  resetLoadError()
   try {
     const { start_date, end_date } = rangeDates()
     const res = await attendanceApi.summary({ class_id: targetClassId, start_date, end_date })
@@ -143,8 +149,8 @@ async function load() {
   } catch (e) {
     if (seq !== loadSeq) return
     // 只置失败标志：清屏由 onFilterChange 负责（换条件时先清），这里不清 —— 「无数据 + loadError」
-    // 落到失败态，「加载中」不显示任何一态，两者互斥。
-    loadError.value = true
+    // 落到失败态，「数据在途」落到 MLoading，两者互斥。
+    setLoadError()
   } finally {
     if (seq === loadSeq) loading.value = false
   }

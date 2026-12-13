@@ -12,6 +12,7 @@ from app.deps import require_teacher, get_current_user
 from app.models import ClassPlan, TeacherPlan, User
 from app.schemas import (
     ActivityCreateIn,
+    OkOut,
     PerformanceIn,
     PerformanceListOut,
     PerformanceOut,
@@ -55,7 +56,7 @@ def update_work_log(log_id: int, payload: WorkLogUpdateIn, user: User = Depends(
     return classlog_service.update_work_log(db, log_id, payload.model_dump(exclude_unset=True), user)
 
 
-@router.delete("/work-logs/{log_id}")
+@router.delete("/work-logs/{log_id}", response_model=OkOut)
 def delete_work_log(log_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.delete_work_log(db, log_id, user)
 
@@ -74,7 +75,7 @@ def _plan_routes(model, prefix):
     def update_plan(item_id: int, payload: PlanUpdateIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
         return classlog_service.update_plan(db, model, item_id, payload.model_dump(exclude_unset=True), user)
 
-    @router.delete(f"/{prefix}/{{item_id}}")
+    @router.delete(f"/{prefix}/{{item_id}}", response_model=OkOut)
     def delete_plan(item_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
         return classlog_service.delete_plan(db, model, item_id, user)
 
@@ -99,7 +100,7 @@ def update_schedule(schedule_id: int, payload: ScheduleUpdateIn, user: User = De
     return classlog_service.update_schedule(db, schedule_id, payload.model_dump(exclude_unset=True), user)
 
 
-@router.delete("/schedules/{schedule_id}")
+@router.delete("/schedules/{schedule_id}", response_model=OkOut)
 def delete_schedule(schedule_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.delete_schedule(db, schedule_id, user)
 
@@ -115,7 +116,7 @@ def create_activity(payload: ActivityCreateIn, user: User = Depends(get_current_
     return classlog_service.create_activity(db, payload.model_dump(exclude_unset=True), user)
 
 
-@router.delete("/activities/{activity_id}")
+@router.delete("/activities/{activity_id}", response_model=OkOut)
 def delete_activity(activity_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.delete_activity(db, activity_id, user)
 
@@ -131,7 +132,7 @@ def create_talk(payload: TalkIn, user: User = Depends(get_current_user), db: Ses
     return classlog_service.create_talk(db, payload, user)
 
 
-@router.delete("/talks/{talk_id}")
+@router.delete("/talks/{talk_id}", response_model=OkOut)
 def delete_talk(talk_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.delete_talk(db, talk_id, user)
 
@@ -147,7 +148,7 @@ def create_return_record(payload: ReturnRecordIn, user: User = Depends(get_curre
     return classlog_service.create_return_record(db, payload, user)
 
 
-@router.delete("/return-records/{record_id}")
+@router.delete("/return-records/{record_id}", response_model=OkOut)
 def delete_return_record(record_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.delete_return_record(db, record_id, user)
 
@@ -172,7 +173,7 @@ def create_performance(payload: PerformanceIn, user: User = Depends(get_current_
     return classlog_service.create_performance(db, payload.model_dump(), user)
 
 
-@router.delete("/performances/{performance_id}")
+@router.delete("/performances/{performance_id}", response_model=OkOut)
 def delete_performance(performance_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.delete_performance(db, performance_id, user)
 
@@ -199,6 +200,6 @@ def update_student_comment(comment_id: int, payload: StudentCommentUpdateIn, use
     return classlog_service.update_student_comment(db, comment_id, payload.model_dump(exclude_unset=True), user)
 
 
-@router.delete("/student-comments/{comment_id}")
+@router.delete("/student-comments/{comment_id}", response_model=OkOut)
 def delete_student_comment(comment_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return classlog_service.delete_student_comment(db, comment_id, user)

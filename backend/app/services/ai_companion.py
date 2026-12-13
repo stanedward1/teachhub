@@ -48,7 +48,6 @@ from app.school_settings import (
     is_school_ai_companion_enabled,
 )
 from app.services import homework_service
-from app.services.assignment_access import get_student_or_404
 from app.services.ai_attachments import (
     IMAGE_EXTS,
     UNSUPPORTED_IMAGE_EXTS,
@@ -674,15 +673,12 @@ def _find_conversation(
 
 
 # ---------------- 主流程 ----------------
-def _resolve_student(db: Session, user: User):
-    """学生登录账号 → 学生档案（唯一收口：无档案 404、退学 403）。
-
-    🔴 这里的「无档案」是 **404** 而非 403（RDB-99）：档案不存在属「资源不存在」，
-    与测验侧 ``quiz.common._student_self``（``未找到对应的学生档案`` 404）同口径；
-    退学生仍 403（管理性不可用）。实现直接复用中立模块
-    ``app.services.assignment_access.get_student_or_404``，勿在本模块另手抄一份。
-    """
-    return get_student_or_404(db, user, detail_403="该学生已退学，无法使用 AI 学伴")
+# 学生档案解析**不在本模块**：4 个学生侧端点（ask / quota / history / clear）的前置闸门
+# `homework_service._check_student_access` 已经做「档案定位（无档案 404、退学 403）+ 判班」
+# 并**返回档案对象**，调用点直接复用它的返回值即可（SMP-91）。
+# 此前这里另有一个 `_resolve_student` 二次解析同一档案：纯冗余查询，且它的 404/403 分支
+# 在 4 个调用点**都不可达**（`_check_student_access` 在同一请求里已先跑并按更早的顺序抛过），
+# 故随之删除。RDB-99 要求的状态码（无档案 404 / 退学 403）由 `get_student_or_404` 统一提供。
 
 
 def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
@@ -700,12 +696,17 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
     if not is_ai_companion_enabled(db):
         raise HTTPException(status_code=403, detail="AI 学伴当前未开放")
 
-    # 步骤 2：作业存在 + 越权（跨班 403，零外呼）
+    # 步骤 2：作业存在 + 越权（跨班 403，零外呼）。
+    # 返回值即学生档案（非学生角色为 None），全程复用、不再重查（SMP-91）；同时约束
+    # 「会话必须属于当前学生」。注意档案解析本就发生在这里 —— 提问长度校验排在其后
+    # 不改变任何判定顺序（纯输入校验与身份无关，400 仍然先给）。
     assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    homework_service._check_student_access(db, assignment, user)
+    student = homework_service._check_student_access(db, assignment, user)
 
     # 提问长度：超长**不截断**，直接 400（截断会反转语义，如把否定句截掉）。
-    # 放在学生档案解析之前：这是纯输入校验，与身份无关，先给正确的 400 更合理。
+    # 排在「开关 / 作业存在 / 判班」三道闸门之后、凭证与额度之前 —— 前两道是身份与
+    # 可见性（404/403 必须先说清楚），而长度是纯输入校验，早于 429/503 能给出更准确的
+    # 错因。注意档案解析本身发生在步骤 2，本段不改变任何判定顺序。
     raw_question = question if isinstance(question, str) else ""
     text_question = raw_question.strip()
     if not text_question:
@@ -716,11 +717,6 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
             detail=f"问题过长，请精简后重试（不超过 {MAX_QUESTION_CHARS} 字）",
         )
 
-    # 学生档案（同时约束「会话必须属于当前学生」）
-    student = None
-    if user.role == "student":
-        student = _resolve_student(db, user)
-
     # 步骤 3：凭证
     cred = active_credential(db)
     if cred is None:
@@ -730,9 +726,9 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
     # docs/DESIGN-AI校级能力.md §3 D4.1；每生/平台池语义见 docs/DESIGN-AI学伴配额.md §6.5）
     # 顺序「先每生、再学校、后平台池」保证 429 文案正确（D4/D5）；任一不足都 429，零外呼。
     # 🔴 每生配额生效的前提是「能唯一定位学生」（`student.id` 是稳定身份锚点）：路由挂了
-    # require_student ⇒ role 必为 student ⇒ `_resolve_student` 已解析（否则自身抛 403）。若走到
-    # 这里仍为 None（角色异常），禁用每生配额会落到 `student_id=0`（把所有异常算到同一「学生 0」
-    # 头上）—— 故此处硬抛 403，见 §6 表 6.4。
+    # require_student ⇒ role 必为 student ⇒ `_check_student_access` 已解析档案（无档案
+    # 404 / 退学 403）。若走到这里仍为 None（角色异常），禁用每生配额会落到 `student_id=0`
+    # （把所有异常算到同一「学生 0」头上）—— 故此处硬抛 403，见 §6 表 6.4。
     if student is None:
         raise HTTPException(status_code=403, detail=_MSG_NO_STUDENT_PROFILE)
 
@@ -795,9 +791,13 @@ def ask(db: Session, assignment_id: int, question: str, user: User) -> dict:
     # （`SLOW SQL` 只统计语句执行时间，看不见这种 idle-in-transaction 占用）。
     # 这里用 **commit 而非 rollback**：`_get_or_create_conversation` 的 INSERT 此时还在事务里
     # 未提交，rollback 会把它回滚掉（实测 `turn_count` 永远停在 0、轮数不再自增）；
-    # commit 顺带归还连接，与 `ai_grading.py:1283`「先落 pending 再外呼」同口径。
+    # commit 顺带归还连接，与 ``ai_grading._prewrite_pending``（经 ``_apply_prewrite`` 落
+    # ``STATUS_PENDING`` 占位）「先落 pending 再外呼」同口径。
     # ⚠️ commit/rollback 都会 expire 所有 ORM 实例，之后访问属性会补查、重新占住连接 ——
-    # 所以下面这些值必须在结束事务 **之前**取成普通类型（同 `ai_analysis.py:539` 的口径）。
+    # 所以下面这些值必须在结束事务 **之前**取成普通类型（同 ``ai_analysis._run_analysis``
+    # 外呼前 `db.rollback()` 前先把 ORM 属性取成普通值的口径）。
+    # 🔴 引用一律写符号、不写行号：行号必漂（B-1，本行曾写 `ai_grading.py:1283`，实际早已
+    # 偏到 `_apply_prewrite` 之外的 1200+ 区间；旁边的 `ai_analysis.py:539` 也偏了 6 行）。
     conv_id = conversation.id
     turns_base = int(conversation.turn_count or 0)
     stu_id = student.id
@@ -919,12 +919,10 @@ def quota(db: Session, assignment_id: int, user: User) -> dict:
         HTTPException: 404 作业不存在；403 越权（非本班作业）/ 非学生档案。
     """
     assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    homework_service._check_student_access(db, assignment, user)
-
-    # 🔴 必须能唯一定位学生（每生配额的稳定身份锚点）；否则 403 而非落到 student_id=0。
-    student = None
-    if user.role == "student":
-        student = _resolve_student(db, user)
+    # 🔴 必须能唯一定位学生（每生配额的稳定身份锚点）；`_check_student_access` 已返回档案
+    # （SMP-91，不再重查）。为 None 只可能是非学生角色（路由 require_student 已挡），
+    # 此处硬抛 403 而非落到 student_id=0。
+    student = homework_service._check_student_access(db, assignment, user)
     if student is None:
         raise HTTPException(status_code=403, detail=_MSG_NO_STUDENT_PROFILE)
 
@@ -972,7 +970,8 @@ def history(db: Session, assignment_id: int, user: User) -> dict:
     # 开关 = 「平台 AND 学校」合并值（docs/DESIGN-AI校级能力.md §3 D6）；
     # 判断移到 assignment 取回之后以拿到 school_id。关 ⇒ 空历史（不 403），既有行为保持。
     assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    homework_service._check_student_access(db, assignment, user)
+    # 档案由 `_check_student_access` 一次解析并返回（SMP-91，不再重查）。
+    student = homework_service._check_student_access(db, assignment, user)
 
     if not (
         is_ai_companion_enabled(db)
@@ -981,9 +980,6 @@ def history(db: Session, assignment_id: int, user: User) -> dict:
         # 开关关闭时也返回空历史（不 403），避免前端首屏报错
         return {"conversation_id": None, "turns": 0, "messages": []}
 
-    student = None
-    if user.role == "student":
-        student = _resolve_student(db, user)
     if student is None:
         return {"conversation_id": None, "turns": 0, "messages": []}
 
@@ -1038,11 +1034,8 @@ def clear(db: Session, assignment_id: int, user: User) -> dict:
         HTTPException: 404 作业不存在；403 越权。
     """
     assignment = get_or_404(db, Assignment, assignment_id, detail="任务不存在")
-    homework_service._check_student_access(db, assignment, user)
-
-    student = None
-    if user.role == "student":
-        student = _resolve_student(db, user)
+    # 档案由 `_check_student_access` 一次解析并返回（SMP-91，不再重查）。
+    student = homework_service._check_student_access(db, assignment, user)
     if student is None:
         return {"deleted": 0}
 
