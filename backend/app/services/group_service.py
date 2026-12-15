@@ -49,6 +49,7 @@ from app.models import (
     AssignmentGroup,
     AssignmentGroupMember,
     Student,
+    Submission,
 )
 from app.services.assignment_access import (
     SCORE_SOURCE_NONE,
@@ -402,8 +403,12 @@ def my_group(db: Session, assignment_id: int, user) -> dict:
           （前端整块隐藏，避免给未分组作业加视觉噪音）；
         - 已启用但本人无组（发布后转入且未提交 —— D5 边界）⇒
           ``{grouped: false, enabled: true}``（前端显示「暂未分组」卡片）；
-        - 正常 ⇒ ``{grouped: true, enabled: true, group: {...}, can_rename}``，
-          ``group.members`` 已排除退学学生（D4），未提交者 ``score=0`` 标红（D7）。
+        - 正常 ⇒ ``{grouped: true, enabled: true, group: {...}, can_rename,
+          rename_block_reason}``，``group.members`` 已排除退学学生（D4），未提交者
+          ``score=0`` 标红（D7）。
+          ``can_rename=false`` 时 ``rename_block_reason`` 给出原因：``"used"``（本次
+          改组机会已用完）/ ``"unsubmitted"``（本作业还没提交，交完即可改）；能改时
+          为 ``None``。前端据此显示不同提示，**不要**把两者合并成一句。
 
     Raises:
         HTTPException: 作业不存在 404（跨校同样 404，租户过滤）；学生跨班 403；
@@ -446,10 +451,21 @@ def my_group(db: Session, assignment_id: int, user) -> dict:
             db.query(Student.name).filter(Student.id == group.renamed_by).first()
         )
         renamed_by_name = info[0] if info else None
+    # 「能不能改名」要同时说清**为什么不能**（2026-12-14 用户需求：没做完任务不允许改名）：
+    # 只回 can_rename=false 会让前端只剩一句固定的「每人仅一次机会」，把「还没提交」
+    # 误导成「机会已用完」——学生于是以为改不回来了，实际他交完作业就还能改。
+    submitted = _has_submitted(db, assignment_id, stu.id)
+    if membership.rename_used:
+        block_reason = "used"
+    elif not submitted:
+        block_reason = "unsubmitted"
+    else:
+        block_reason = None
     return {
         "grouped": True,
         "enabled": True,
-        "can_rename": not membership.rename_used,
+        "can_rename": block_reason is None,
+        "rename_block_reason": block_reason,
         "group": {
             "id": group.id,
             "seq": group.seq,
@@ -481,6 +497,29 @@ def _duplicate_name_exists(
     )
 
 
+def _has_submitted(db: Session, assignment_id: int, student_id: int) -> bool:
+    """该生在本作业**是否已提交**（「做完任务」的唯一判据，2026-12-14 用户需求）。
+
+    判据与 ``assignment_access.display_score_rows`` 的 ``is_unsubmitted`` **同源**：
+    **无 ``Submission`` 行 = 未提交**（PRD D7）。不要改成看 ``Submission.status`` ——
+    那列只区分 assigned/submitted/invalidated，只要行存在就代表交过（invalidated 是
+    「作废后待重交」的中间态，学生已做过这件事），拿它当「没做完」会误锁改名入口。
+    也不要用 ``db.get``（提交行按 ``(assignment_id, student_id)`` 定位，无单一主键可 get）。
+
+    Returns:
+        ``True`` ＝ 已有提交行；``False`` ＝ 未提交。
+    """
+    return (
+        db.query(Submission.id)
+        .filter(
+            Submission.assignment_id == assignment_id,
+            Submission.student_id == student_id,
+        )
+        .first()
+        is not None
+    )
+
+
 def _validate_group_name(payload: dict) -> str:
     """组名规范化 + 参数校验（学生改名与教师改名共用，**纯函数不碰 db**）。
 
@@ -488,8 +527,8 @@ def _validate_group_name(payload: dict) -> str:
     依赖，必须**只有一份**实现（候选 3）。
 
     🔴 与查重（``_ensure_group_name_unique``）**刻意分开**：学生侧「改名机会已用完」
-    这条 409 夹在参数校验与查重之间，合并成一个函数会打乱既有判定顺序（详见
-    ``rename_group`` docstring 的状态码口径）。
+    与「本作业还没提交」这两条 409 夹在参数校验与查重之间（顺序有讲究，详见
+    ``rename_group`` docstring 的状态码口径）。合并成一个函数会打乱既有判定顺序。
 
     Args:
         payload: 请求体（取 ``name``，缺失/非字符串/纯空白都按空处理）。
@@ -554,16 +593,20 @@ def rename_group(db: Session, assignment_id: int, payload: dict, user) -> dict:
     - 非组成员 / 作业未启用分组 ⇒ 400（参数语境下「无组可改」）；
     - 组名空 / 超 ``GROUP_NAME_MAX_CHARS``(20) 字 ⇒ 400；
     - 已用一次改名机会 ⇒ 409「组名修改机会已用完，每人仅一次」；
+    - **本作业尚未提交（没做完任务）⇒ 409「请先提交作业，之后才能修改小组名称」**
+      （2026-12-14 用户需求；判据＝有 ``Submission`` 行，见 ``_has_submitted``）；
     - 组名与同作业其他小组重名 ⇒ 409（2026-11-30 新增，组名不可重名）；
     - 并发重名 / 并发撞唯一约束 ⇒ 409：预检 ``_duplicate_name_exists`` 是 TOCTOU，
       终局兜底是 DB 唯一键 ``uq_assignment_group_name``（RBT-135，曾缺失 ⇒ 假兜底），
       由下方 ``except IntegrityError`` 转 409。
 
-    ⚠️ 判定顺序即上述列举顺序（参数校验 400 → 改名机会 409 → 重名 409）：
+    ⚠️ 判定顺序即上述列举顺序（参数校验 400 → 改名机会 409 → **未提交 409** → 重名 409）：
     「改名机会已用完」是**终态事实**，必须先答 —— 此时无论学生换成什么名字都会
     再撞同一条 409，回「组名重名，请换一个」是**误导性可操作提示**（让他去做一件
-    注定失败的事）。因此查重只能在机会校验之后，这也是 ``_validate_group_name``
-    与 ``_ensure_group_name_unique`` 必须拆成两个函数的原因。
+    注定失败的事）。同理由此推出「未提交」也必须排在**查重之前**：没交作业的人即便
+    换了个不重名的名字也依旧改不了，先提示重名同样是误导。因此查重只能在机会与
+    提交状态都校验之后，这也是 ``_validate_group_name`` 与
+    ``_ensure_group_name_unique`` 必须拆成两个函数的原因。
 
     Returns:
         ``{ok, group_id, name}``（新组名，全组下一次拉取即生效）。
@@ -586,6 +629,15 @@ def rename_group(db: Session, assignment_id: int, payload: dict, user) -> dict:
     name = _validate_group_name(payload)
     if membership.rename_used:
         raise HTTPException(status_code=409, detail="组名修改机会已用完，每人仅一次")
+    # 🔴 没做完任务不允许改组名（2026-12-14 用户需求）：判据＝本作业**有提交行**
+    # （`_has_submitted`，与 D7 的「未提交」同源）。位置刻意排在「机会已用完」之后：
+    # 机会用尽是**终态事实**，先回「请先提交作业」等于让学生去做一件做完也改不了的事
+    # （同上文顺序原则）；而它必须排在**查重之前**——没提交的人先看到「组名重名，
+    # 请换一个」同样是被指去做注定失败的动作。
+    if not _has_submitted(db, assignment_id, stu.id):
+        raise HTTPException(
+            status_code=409, detail="请先提交作业，之后才能修改小组名称"
+        )
     _ensure_group_name_unique(
         db, assignment_id, name, exclude_group_id=membership.group_id
     )

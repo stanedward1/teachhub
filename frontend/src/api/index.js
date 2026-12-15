@@ -133,7 +133,8 @@ export const homeworkApi = {
   // ============ 作业自动分组（docs/ARCH-2026-11-29-GROUPS.md） ============
   // 学生侧：我的小组（组名/组员/展示分，D8 只返回本组）/ 一次改名（重复改名 409、组名非法 400 ——
   // 文案后端给足，由全局拦截器提示）。grouped=false 属预期分支，调用方应传 `_silent: true` 自行兜底展示，
-  // 避免未分组作业弹红字噪音。
+  // 避免未分组作业弹红字噪音。改名还有一条 409：**本作业未提交**（2026-12-14），
+  // 能不能改看返回的 can_rename，不能改的原因看 rename_block_reason（"used" / "unsubmitted"）。
   myGroup: (id, config = {}) =>
     request.get(`/api/homework/assignments/${id}/group`, { ...config }),
   renameGroup: (id, data) =>

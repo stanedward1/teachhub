@@ -405,7 +405,8 @@ def rename_group(
     user=Depends(require_student),
     db: Session = Depends(get_db),
 ):
-    """学生修改组名：非空 ≤20 字（非法 400）；每人每作业分组限 1 次（已用 409）；最后者生效。"""
+    """学生修改组名：非空 ≤20 字（非法 400）；每人每作业分组限 1 次（已用 409）；
+    **本作业未提交不允许改名**（409，2026-12-14）；最后者生效。"""
     return group_service.rename_group(db, assignment_id, payload.model_dump(), user)
 
 
